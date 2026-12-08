@@ -1,25 +1,16 @@
-"""Usage: python scripts/object-rc-trace/tests/test_object_rc_trace.py PATH_TO_QJS"""
+"""Usage: python scripts/object-rc-trace/tests/test_object_rc_trace.py PATH_TO_QJS [SCRIPT.js]"""
 import argparse
 import csv
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 
-# Distinct reference-count peaks identify our objects, not VM startup garbage.
-PROBE = """\
-import * as std from 'std';
-function probe(n, cyclic) {
-    const value = {}, aliases = [];
-    if (cyclic) value.self = value;
-    for (let i = 0; i < n; ++i) aliases[i] = value;
-    aliases.length = 0;
-}
-probe(320, false);
-probe(640, true);
-std.gc();
-"""
+from datetime import datetime
+from analyze_trace import analyze
+
+PROBE = Path(__file__).resolve().with_name('rc-probe.mjs')
+RESULTS = PROBE.parents[3] / 'results'
 DELTAS = {'inc': 1, 'dec': -1, 'gc_inc': 1, 'gc_dec': -1}
 
 
@@ -28,7 +19,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_trace(path):
+def check_trace(path, probe):
     live, targets = {}, {}
     previous_seq = -1
     with path.open(newline='', encoding='utf-8') as stream:
@@ -56,6 +47,8 @@ def check_trace(path):
             elif event == 'release':
                 require(obj['free'] is not None, f'{seq}: release before destructor')
                 del live[addr]
+                if not probe:
+                    continue
                 for n, cause in ((320, 'free_rc'), (640, 'free_cycle')):
                     if n <= obj['peak'] <= n + 8:
                         require(n not in targets, f'ambiguous probe with peak near {n}')
@@ -69,27 +62,39 @@ def check_trace(path):
             else:
                 require(event == 'alloc', f'{seq}: unknown event: {event}')
     require(not live, f'{len(live)} allocated object(s) missing release')
-    require(set(targets) == {320, 640}, f'missing released probe(s); found {targets}')
+    if probe:
+        require(set(targets) == {320, 640}, f'missing released probe(s); found {targets}')
     return targets
 
 
 def main():
     parser = argparse.ArgumentParser(description='Check QuickJS object RC trace lifetimes.')
     parser.add_argument('qjs', type=Path, help='trace-enabled qjs executable')
-    parser.add_argument('--work-dir', type=Path, help='existing writable directory for temporary CSV')
+    parser.add_argument('script', type=Path, nargs='?', default=PROBE, help='JS file (default: built-in RC probe)')
+    parser.add_argument('--work-dir', type=Path, default=RESULTS, help='parent output directory (default: project results)')
     args = parser.parse_args()
     qjs = args.qjs.resolve(strict=True)
-    with tempfile.NamedTemporaryFile(dir=args.work_dir, suffix='.csv', delete=False) as out:
-        trace = Path(out.name).resolve()
+    script = args.script.resolve(strict=True)
+    output = args.work_dir.resolve() / script.stem
+    output.mkdir(parents=True, exist_ok=True)
+    trace = output / (datetime.now().strftime('trace-%Y%m%d-%H%M%S-%f') + '.csv')
+    trace.touch(exist_ok=False)
+    print(f'Raw trace: {trace}', flush=True)
+    # Keep QuickJS-visible paths relative on the same drive (MinGW narrow paths).
     try:
-        subprocess.run([str(qjs), '-m', '-e', PROBE], check=True, timeout=30, cwd=trace.parent,
-                       env={**os.environ, 'QJS_OBJECT_RC_TRACE': trace.name})
-        require(trace.stat().st_size, 'qjs produced no trace; use the trace-enabled build')
-        targets = check_trace(trace)
-    finally:
-        trace.unlink()
-    print(f'PASS: released ordinary object (alloc #{targets[320]}) '
-          f'and self-cycle (alloc #{targets[640]})')
+        trace_arg = os.path.relpath(trace, script.parent)
+    except ValueError:  # Windows paths on different drives
+        trace_arg = str(trace)
+    subprocess.run([str(qjs), './' + script.name], check=True, timeout=30, cwd=script.parent,
+                   env={**os.environ, 'QJS_OBJECT_RC_TRACE': trace_arg})
+    require(trace.stat().st_size, 'qjs produced no trace; use the trace-enabled build')
+    targets = check_trace(trace, script == PROBE)
+    analyze(trace)
+    if targets:
+        print(f'PASS: released ordinary object (alloc #{targets[320]}) '
+              f'and self-cycle (alloc #{targets[640]})')
+    else:
+        print('PASS: object lifetimes validated')
 
 
 if __name__ == '__main__':
