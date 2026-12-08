@@ -1,0 +1,34 @@
+# Build outputs (keep the instrumented QuickJS source tree).
+/build/*
+!/build/rc-stats-src/
+*.exe
+*.o
+.obj/
+
+# Local results, reports, and generated previews.
+/output/
+/开题/
+/*.docx
+/results/*
+!/results/rc-stats-smoke/
+/results/rc-stats-smoke/*
+!/results/rc-stats-smoke/smoke.mjs
+
+# Local report-editing scripts and caches.
+/scripts/align_research_sections.py
+/scripts/move_figures_to_technical_scheme.py
+/scripts/render_architecture_report.ps1
+/scripts/revise_report_prose.py
+/scripts/revise_significance_outcomes.py
+/scripts/simplify_architecture_report.py
+/scripts/update_research_architecture.py
+__pycache__/
+*.py[cod]
+
+# Local benchmark suites.
+/benchmarks/
+/octane-master/
+
+# Local source archives.
+/quickjs-master.zip
+/octane-master.zip

@@ -1,0 +1,3 @@
+# Benchmark inputs are validated against byte-for-byte upstream SHA-256 hashes.
+/benchmarks/SunSpider/** -text
+/octane-master/** -text
