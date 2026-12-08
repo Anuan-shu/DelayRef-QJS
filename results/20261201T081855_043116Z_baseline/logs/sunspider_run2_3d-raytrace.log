@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\3d-raytrace.js","milliseconds":14.234130859375,"validation":{"upstream":"serialization_length_mismatch","upstream_error":"Error: bad result: expected length 20970 but got 20969","supplemental":"2700 channels compared with upstream-passing V8 output","max_abs_error":5.551115123125783e-17,"tolerance":1e-14}}
+
+--- STDERR ---

@@ -1,0 +1,358 @@
+{
+  "label": "baseline",
+  "started_at_utc": "2026-12-01T08:18:55.043116+00:00",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "machine": "AMD64",
+  "processor": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
+  "logical_cpus": 16,
+  "qjs": "C:\\Users\\28031\\Desktop\\毕设\\build\\baseline\\qjs.exe",
+  "binary_sha256": "daf7fba02e18d1ae621bbece42088c90091797a94061d99d7c5de737247b47e8",
+  "runs": 3,
+  "warmup": 1,
+  "suite": "all",
+  "stack_bytes": 8388608,
+  "sunspider_commit": "60e7492cd3b71621665c1ce261f8c0a95aefa84c",
+  "upstream_archives": [
+    {
+      "archive": "quickjs-master.zip",
+      "repository": "https://github.com/bellard/quickjs",
+      "commit_from_zip_comment": "e5ac135f8db58f8d6b7b5862b8263ce6ba9c5ab6",
+      "archive_sha256": "60154d4c71465d05c02da34494f5c464712970a7cadd7a282c4bb7f4031b15b6"
+    },
+    {
+      "archive": "octane-master.zip",
+      "repository": "https://github.com/chromium/octane",
+      "commit_from_zip_comment": "570ad1ccfe86e3eecba0636c8f932ac08edec517",
+      "archive_sha256": "96bba2f0b6afa8cadd338ed47be5cfbb2ff99b21b0c83b4f1699023a8030293e"
+    }
+  ],
+  "adapter_sha256": {
+    "inspect-raytrace.mjs": "49fa0f95b36890d6a451814a3e9dc8596408a16991e432b3e5eb982e669fe410",
+    "octane-qjs.mjs": "755bad4f7b6591380f0ec794a9cc918954d2ae8650afea76f137a9ce3a5c25b6",
+    "sunspider-one.mjs": "7cd105b81a02ee775aca6a6345cfa4a9407aa7bef54e5d16863509bf913f3cb1"
+  },
+  "runner_sha256": "0cfc58a016a0e29de480fd1119db69be2d5a0dc2aaf5a1ae59de876f8059b5de",
+  "raytrace_reference_sha256": "3997fd43b3360cf20f277938554f1eafcb9522fb88422d0f14c0e5236cef914e",
+  "validation_adaptations": [
+    {
+      "test": "3d-raytrace",
+      "run": "warmup1",
+      "upstream": "serialization_length_mismatch",
+      "upstream_error": "Error: bad result: expected length 20970 but got 20969",
+      "supplemental": "2700 channels compared with upstream-passing V8 output",
+      "max_abs_error": 5.551115123125783e-17,
+      "tolerance": 1e-14
+    },
+    {
+      "test": "3d-raytrace",
+      "run": "run1",
+      "upstream": "serialization_length_mismatch",
+      "upstream_error": "Error: bad result: expected length 20970 but got 20969",
+      "supplemental": "2700 channels compared with upstream-passing V8 output",
+      "max_abs_error": 5.551115123125783e-17,
+      "tolerance": 1e-14
+    },
+    {
+      "test": "3d-raytrace",
+      "run": "run2",
+      "upstream": "serialization_length_mismatch",
+      "upstream_error": "Error: bad result: expected length 20970 but got 20969",
+      "supplemental": "2700 channels compared with upstream-passing V8 output",
+      "max_abs_error": 5.551115123125783e-17,
+      "tolerance": 1e-14
+    },
+    {
+      "test": "3d-raytrace",
+      "run": "run3",
+      "upstream": "serialization_length_mismatch",
+      "upstream_error": "Error: bad result: expected length 20970 but got 20969",
+      "supplemental": "2700 channels compared with upstream-passing V8 output",
+      "max_abs_error": 5.551115123125783e-17,
+      "tolerance": 1e-14
+    }
+  ],
+  "timer": "QuickJS os.now, milliseconds; Windows implementation uses gettimeofday (wall clock)",
+  "sunspider_protocol": "1.0.1 inputs, fresh process per test, read outside timer, compile+execute inside timer, startup/teardown excluded",
+  "octane_protocol": "unmodified run.js, original warmup/deterministic defaults, performance.now=os.now, load/read shell adapters",
+  "status": "passed_with_validation_adaptation",
+  "build": {
+    "label": "baseline",
+    "source": "C:\\Users\\28031\\Desktop\\毕设\\quickjs-master",
+    "version": "2026-06-04",
+    "gcc": "gcc.exe (GCC) 16.1.0",
+    "command": "make -B -j2 qjs.exe CONFIG_WIN32=y CROSS_PREFIX=",
+    "built_at_utc": "2026-11-10T09:53:16.3349857Z",
+    "binary_sha256": "daf7fba02e18d1ae621bbece42088c90091797a94061d99d7c5de737247b47e8",
+    "sources": [
+      {
+        "sha256": "b73a403a59da30726257ddbdf5e399298941c1def997782ee0d4d33f796a80a2",
+        "path": "cutils.c"
+      },
+      {
+        "sha256": "d2da6d06a75b9e6c116c82b7a41df6bcc170c8b1779f374fa953ecf688eda647",
+        "path": "cutils.h"
+      },
+      {
+        "sha256": "af5abd68fa9806d1a19bdd5f2daef00d5fd0990ae56311382dfed4700343f074",
+        "path": "dtoa.c"
+      },
+      {
+        "sha256": "462070f7678a894b9f3612422f280f4dce412eb360a5cc585a513f407fc23114",
+        "path": "dtoa.h"
+      },
+      {
+        "sha256": "2a98d646089f3a72f25480116297c5fdb5b28fd9f815447273951f4ade4a115e",
+        "path": "libregexp-opcode.h"
+      },
+      {
+        "sha256": "b588a514fb2717cc088d44f5fafbb874c9a4eb52aeca9b82bee851173bb77a28",
+        "path": "libregexp.c"
+      },
+      {
+        "sha256": "f5c5ef1899f224dcc718422a22c789ef9d8b5b837b622818fcfaf681ae793446",
+        "path": "libregexp.h"
+      },
+      {
+        "sha256": "7fb4fbeffc7bc3e12c837ce602cd9f5a7e9e2b06a9bba95e23d61cdb8b6bc409",
+        "path": "libunicode-table.h"
+      },
+      {
+        "sha256": "ccfed51868dae0ee619d474d36bd2f7f084bf08220a580d4e566500473d24245",
+        "path": "libunicode.c"
+      },
+      {
+        "sha256": "645fd5fc7f7268da025b717653a37b1b1dfe1d917f8f2ed270397db771cbf3da",
+        "path": "libunicode.h"
+      },
+      {
+        "sha256": "181c6b25d9d0e4853315d36a6e6fab3b2c3554271693d898a439384ba0f67c2b",
+        "path": "list.h"
+      },
+      {
+        "sha256": "bbd9bfdc9764cdd80f2e1154aab6a7e1ecb728423e6e34bd91f977a9ce3a60b3",
+        "path": "Makefile"
+      },
+      {
+        "sha256": "cf61564687f6ea14d8e36fb6bdb9835d6ea09ce89e82e8d4c11e14f2198af44e",
+        "path": "qjs.c"
+      },
+      {
+        "sha256": "5f0ada172b48f0cf73499b53040838d0731ca5b9355f96b546b8a71581feb8ef",
+        "path": "qjsc.c"
+      },
+      {
+        "sha256": "9dff5d3f6c91c4782fa76c42bb43fcd4afb81ad205da33d2207805e41561efc8",
+        "path": "quickjs-atom.h"
+      },
+      {
+        "sha256": "724345386db35fb6777edbafa70d9e5593166860753e0a94b96460ecb0f53307",
+        "path": "quickjs-libc.c"
+      },
+      {
+        "sha256": "ba16a836e266d6b6efa1d24ae600f10217bf6f493dbcc4cb58e88a9a6a5387bc",
+        "path": "quickjs-libc.h"
+      },
+      {
+        "sha256": "a67d4798afe0a35a61c91c87e978b703791d6a7803afe610e4660c10a142140e",
+        "path": "quickjs-opcode.h"
+      },
+      {
+        "sha256": "78b80f9e0f9593f0e79eec49d6edddac5858c8cc60663b7932db615c5b45127d",
+        "path": "quickjs.c"
+      },
+      {
+        "sha256": "15960c0c31480e4bda8d8d52c6b7c755385f5f7a353d82b43212cb9a5e234e8a",
+        "path": "quickjs.h"
+      },
+      {
+        "sha256": "f16e76618a267bfc7d14063eb4aa7832a01d02511b67d2bfbcfe3823c36ce515",
+        "path": "repl.c"
+      },
+      {
+        "sha256": "2991ba68a721f37611bfff91fabe28f5720068647f0e6396fb63d1c6504644ca",
+        "path": "run-test262.c"
+      },
+      {
+        "sha256": "0c30cfd5dd29d7708f6e0045cb2e3ed92207697bb2b5eece39f336db007a055f",
+        "path": "unicode_gen_def.h"
+      },
+      {
+        "sha256": "dcd5088a82fe567b2b992a014263fc2fbb3a8abe8f2ee1dbf16ab21f7fe2b797",
+        "path": "unicode_gen.c"
+      },
+      {
+        "sha256": "234057c4079458cba9862d4bbb6f8a059ac2e4a194947673da0ad38ca16a37fd",
+        "path": "VERSION"
+      },
+      {
+        "sha256": "908292489b2cd6df40663b754af3f9ad320266bb782454cce0890b891c50cd3f",
+        "path": "compat/test-closefrom.c"
+      },
+      {
+        "sha256": "5822ae6cb451c598b5fcbcc3814941b957f313ef747c1bfd440d4c3f9bb313ed",
+        "path": "examples/fib.c"
+      },
+      {
+        "sha256": "fccaeb8e7d3bebff4e50c0033fdf360ebcd54e926a26799aab7e0d326a49bbb6",
+        "path": "examples/point.c"
+      },
+      {
+        "sha256": "0e343d13182861c843b07bb2c50246e80f91627a10a96f6a6faba1754aa4742d",
+        "path": "fuzz/fuzz_bytecode.c"
+      },
+      {
+        "sha256": "6d1316dbb570f0aeb3c1309605b3894c2d822ca65604b21839ab43362cf4f1b8",
+        "path": "fuzz/fuzz_common.c"
+      },
+      {
+        "sha256": "7483a0ae69ffd335716ef369c84a44ffffca517b9ca743dd6d205642723c1a68",
+        "path": "fuzz/fuzz_common.h"
+      },
+      {
+        "sha256": "b4e538c5e75fc78098d87de5656b08c83e0675b06f31ffbd0dd2dfc9cf09b2a7",
+        "path": "fuzz/fuzz_compile.c"
+      },
+      {
+        "sha256": "30f6922aa371b126294e9ed008178c501c56081b7a3f89cbb4c71cf8952869e8",
+        "path": "fuzz/fuzz_eval.c"
+      },
+      {
+        "sha256": "e99758bc003cd0227244e413f7024d26c58f0ca509a9017f7272248cb1c2e61a",
+        "path": "fuzz/fuzz_json.c"
+      },
+      {
+        "sha256": "864f3941520e939bdba5f4b9cb0b3378991a58a59e1dae725570a0ca84d18667",
+        "path": "fuzz/fuzz_module_export.c"
+      },
+      {
+        "sha256": "c354a266e3488f4630168a6e39c4b078d25c535b77e0d35e2b761e4502dbf5ea",
+        "path": "fuzz/fuzz_regexp_compile.c"
+      },
+      {
+        "sha256": "856e12c65cdebc16e1990f39a1066e3369114cfb46a4f55902a5c774b06baf48",
+        "path": "fuzz/fuzz_regexp.c"
+      },
+      {
+        "sha256": "848d92ed46dcb6caa62bb3e0c901a61e7667fd578a33a744760d84010fcf395f",
+        "path": "intl/collator.c"
+      },
+      {
+        "sha256": "253d22f73eb5a220b619be873a18cb08f558907b2722db583654138670ab081c",
+        "path": "intl/datetimeformat.c"
+      },
+      {
+        "sha256": "172e3b3b934e8198f0e8bdb5356c292eaeb371626e57b517d790b9aa8dd706a1",
+        "path": "intl/displaynames.c"
+      },
+      {
+        "sha256": "3d927d93d01221576d20cfd0180cbf71ba5716aa0167734029bd80fc9d51f913",
+        "path": "intl/durationformat.c"
+      },
+      {
+        "sha256": "d2ce6d65a8c00cdc0c56ef95d51139b031836aa568bce7ca934fa98f28ffd144",
+        "path": "intl/intl_private.h"
+      },
+      {
+        "sha256": "0606525b61db637ef2052d5e45e2732e1ba89e3125db30ab4bdf25f0d8681068",
+        "path": "intl/intl.c"
+      },
+      {
+        "sha256": "ca1584f52e82cc8c1dde0a4255c7394df10528046332047e3dfe8b0345664f9e",
+        "path": "intl/listformat.c"
+      },
+      {
+        "sha256": "61b0bdf2df6347be0d7573c85ec07e373bccad41caa8cc7238f81ad9a52fc812",
+        "path": "intl/locale-data.c"
+      },
+      {
+        "sha256": "cf5a490acc4e1d9d62be637a8c39ba309617c49546dc00e1665a90630f6aac55",
+        "path": "intl/locale.c"
+      },
+      {
+        "sha256": "36dcc0116b3e0b718ad77890508ea4936a86c056b71c8f40c7c7f3ec56242203",
+        "path": "intl/numberformat.c"
+      },
+      {
+        "sha256": "8e185128bbe0d954bad05c04c81f6d0db0a63388a8752e8500f9f743e2524977",
+        "path": "intl/pluralrules.c"
+      },
+      {
+        "sha256": "737b8f48645dcdb2e9ce5850ff19a2b142c4e131907a04b672b2bf78fbe41e81",
+        "path": "intl/relativetimeformat.c"
+      },
+      {
+        "sha256": "cee7b63c0838538a1eece1d4bd994c5e841f7bef2cb1e130125e3a8c89f36dc6",
+        "path": "intl/segmenter.c"
+      },
+      {
+        "sha256": "922e1e9c24454b8581ef271701aa55a491f295127aeec53d94514b027ec4f524",
+        "path": "temporal/calendar.c"
+      },
+      {
+        "sha256": "f286f071538d793798151546aa6fdf3c6b6eaa32c798be47654c255dd972381a",
+        "path": "temporal/calendar.h"
+      },
+      {
+        "sha256": "0b5dda4dbc91254b459e0b76e3d1e1f2e42d63a4e1c32184fea9e15f6ce87e59",
+        "path": "temporal/duration.c"
+      },
+      {
+        "sha256": "0714fe2a42cd9cfbb47c0cf95505c396e7abd5e15815dbb174bb2065b9181b9b",
+        "path": "temporal/instant.c"
+      },
+      {
+        "sha256": "ded23ac83738c233b73b844d503022f3476fa91b75c95632c168557032e92477",
+        "path": "temporal/now.c"
+      },
+      {
+        "sha256": "bd7de3276b1a70f1ccf08ed6cecf0b3ae012716e7998c51d453846cd9a8c4932",
+        "path": "temporal/plaindate.c"
+      },
+      {
+        "sha256": "2790b0774e4be031af5e1aebc5762d0d3fcc9d65e7d5ce510881d9f40eb2cb2e",
+        "path": "temporal/plaindatetime.c"
+      },
+      {
+        "sha256": "5303f8ee1c56625585721c24e0a66068d0bb39c86549712fcc7f2ee06f3b8fa0",
+        "path": "temporal/plainmonthday.c"
+      },
+      {
+        "sha256": "f9de4c061d5846ecfa59865f169906bbbd74daa95b41c772643865a87f5f4597",
+        "path": "temporal/plaintime.c"
+      },
+      {
+        "sha256": "2e391e38de20c5a8e2dcc63be30ccfbcde8b8c0bf5dcf4351f3ec2eee738939f",
+        "path": "temporal/plainyearmonth.c"
+      },
+      {
+        "sha256": "b7b8e62faeafa6b64cbf5aaa5ea99a0b245d8cb51b2dbf6567c4876ddef01bd7",
+        "path": "temporal/temporal_private.h"
+      },
+      {
+        "sha256": "0f4bab6a1cf9443d4bad870b7ee354b0256cd5ce8372c327279b6c3cf87cf263",
+        "path": "temporal/temporal.c"
+      },
+      {
+        "sha256": "8c076209df4e4e27013113903b6ee984163e42ef3e509ede8206a5197938482b",
+        "path": "temporal/timezone.c"
+      },
+      {
+        "sha256": "a0aed883c00fcd0ccb82892793c2699789d10b14900ce3ff316c894da690327a",
+        "path": "temporal/timezone.h"
+      },
+      {
+        "sha256": "42f37b41d40530a2b42fcc1f0bd8b3499595415a0cb12ec06065fe7b3ccc379b",
+        "path": "temporal/tzdata_generated.c"
+      },
+      {
+        "sha256": "b21add4644c8ec5f4130759567a61032c255941f91ea00ac036b82ec85c4b160",
+        "path": "temporal/zoneddatetime.c"
+      },
+      {
+        "sha256": "ca5d8b6ad27720ca2c701ba908dde034d44ff44d783cc2611bbec3105cff4373",
+        "path": "tests/bjson.c"
+      }
+    ]
+  },
+  "finished_at_utc": "2026-12-01T08:27:30.428423+00:00"
+}

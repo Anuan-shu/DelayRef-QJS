@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\date-format-tofte.js","milliseconds":28.853759765625,"validation":{"upstream":"passed"}}
+
+--- STDERR ---

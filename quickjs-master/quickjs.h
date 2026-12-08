@@ -712,11 +712,23 @@ static inline JSRefCountHeader *__js_rc(void *ptr)
     return (JSRefCountHeader *)((uint32_t *)ptr - 1);
 }
 
+#ifdef CONFIG_OBJECT_RC_TRACE
+void JS_TraceObjectRC(const char *event, void *obj, int before, int after);
+#define JS_TRACE_RC_VALUE(v, event, p, delta) do { \
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT) \
+        JS_TraceObjectRC(event, JS_VALUE_GET_PTR(v), (p)->ref_count - (delta), (p)->ref_count); \
+} while (0)
+#else
+#define JS_TRACE_RC_VALUE(v, event, p, delta) ((void)0)
+#endif
+
 static inline void JS_FreeValue(JSContext *ctx, JSValue v)
 {
     if (JS_VALUE_HAS_REF_COUNT(v)) {
         JSRefCountHeader *p = __js_rc(JS_VALUE_GET_PTR(v));
-        if (--p->ref_count <= 0) {
+        --p->ref_count;
+        JS_TRACE_RC_VALUE(v, "dec", p, -1);
+        if (p->ref_count <= 0) {
             __JS_FreeValue(ctx, v);
         }
     }
@@ -726,7 +738,9 @@ static inline void JS_FreeValueRT(JSRuntime *rt, JSValue v)
 {
     if (JS_VALUE_HAS_REF_COUNT(v)) {
         JSRefCountHeader *p = __js_rc(JS_VALUE_GET_PTR(v));
-        if (--p->ref_count <= 0) {
+        --p->ref_count;
+        JS_TRACE_RC_VALUE(v, "dec", p, -1);
+        if (p->ref_count <= 0) {
             __JS_FreeValueRT(rt, v);
         }
     }
@@ -737,6 +751,7 @@ static inline JSValue JS_DupValue(JSContext *ctx, JSValueConst v)
     if (JS_VALUE_HAS_REF_COUNT(v)) {
         JSRefCountHeader *p = __js_rc(JS_VALUE_GET_PTR(v));
         p->ref_count++;
+        JS_TRACE_RC_VALUE(v, "inc", p, 1);
     }
     return (JSValue)v;
 }
@@ -746,6 +761,7 @@ static inline JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     if (JS_VALUE_HAS_REF_COUNT(v)) {
         JSRefCountHeader *p = __js_rc(JS_VALUE_GET_PTR(v));
         p->ref_count++;
+        JS_TRACE_RC_VALUE(v, "inc", p, 1);
     }
     return (JSValue)v;
 }

@@ -119,6 +119,49 @@
 #include <errno.h>
 #endif
 
+#ifdef CONFIG_OBJECT_RC_TRACE
+/* Process-wide sequence also orders events from worker runtimes. No JS
+   allocations, object layout changes or extra strong/weak references. */
+void JS_TraceObjectRC(const char *event, void *obj, int before, int after)
+{
+    static FILE *out;
+    static int initialized;
+    static uint64_t seq;
+#ifdef CONFIG_ATOMICS
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+#endif
+    if (!initialized) {
+        const char *path = getenv("QJS_OBJECT_RC_TRACE");
+        initialized = 1;
+        if (path && *path) {
+            out = fopen(path, "w");
+            if (!out)
+                perror("QJS_OBJECT_RC_TRACE");
+            else
+                fputs("seq,event,object,before,after\n", out);
+        }
+    }
+    if (out && fprintf(out, "%" PRIu64 ",%s,%p,%d,%d\n", ++seq, event, obj, before, after) < 0) {
+        perror("QJS_OBJECT_RC_TRACE write");
+        fclose(out);
+        out = NULL;
+    }
+#ifdef CONFIG_ATOMICS
+    pthread_mutex_unlock(&lock);
+#endif
+}
+#define TRACE_OBJ(event, p, delta) \
+    JS_TraceObjectRC(event, (p), js_rc(p)->ref_count - (delta), js_rc(p)->ref_count)
+#define TRACE_GC_OBJ(event, p, delta) do { \
+    if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) \
+        TRACE_OBJ(event, p, delta); \
+} while (0)
+#else
+#define TRACE_OBJ(event, p, delta) ((void)0)
+#define TRACE_GC_OBJ(event, p, delta) ((void)0)
+#endif
+
 enum {
     /* classid tag        */    /* union usage   | properties */
     JS_CLASS_OBJECT = 1,        /* must be first */
@@ -5842,6 +5885,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
         break;
     }
     js_rc(p)->ref_count = 1;
+    TRACE_OBJ("alloc", p, 1);
     add_gc_object(ctx->rt, &p->header, JS_GC_OBJ_TYPE_JS_OBJECT);
     if (props) {
         for(i = 0; i < sh->prop_count; i++)
@@ -6467,6 +6511,7 @@ static void free_object(JSRuntime *rt, JSObject *p)
     JSShape *sh;
     JSShapeProperty *pr;
 
+    TRACE_OBJ(rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES ? "free_cycle" : "free_rc", p, 0);
     p->free_mark = 1; /* used to tell the object is invalid when
                          freeing cycles */
     /* free all the fields */
@@ -6498,6 +6543,7 @@ static void free_object(JSRuntime *rt, JSObject *p)
     remove_gc_object(&p->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES) {
         if (js_rc(p)->ref_count == 0 && p->weakref_count == 0) {
+            TRACE_OBJ("release", p, 0);
             js_free_rt(rt, p);
         } else {
             /* keep the object structure because there are may be
@@ -6507,6 +6553,7 @@ static void free_object(JSRuntime *rt, JSObject *p)
     } else {
         /* keep the object structure in case there are weak references to it */
         if (p->weakref_count == 0) {
+            TRACE_OBJ("release", p, 0);
             js_free_rt(rt, p);
         } else {
             js_rc(p)->mark = 0; /* reset the mark so that the weakref can be freed */
@@ -6811,6 +6858,7 @@ static void gc_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
 {
     assert(js_rc(p)->ref_count > 0);
     js_rc(p)->ref_count--;
+    TRACE_GC_OBJ("gc_dec", p, -1);
     if (js_rc(p)->ref_count == 0 && js_rc(p)->mark == 1) {
         list_del(&p->link);
         list_add_tail(&p->link, &rt->tmp_obj_list);
@@ -6842,6 +6890,7 @@ static void gc_decref(JSRuntime *rt)
 static void gc_scan_incref_child(JSRuntime *rt, JSGCObjectHeader *p)
 {
     js_rc(p)->ref_count++;
+    TRACE_GC_OBJ("gc_inc", p, 1);
     if (js_rc(p)->ref_count == 1) {
         /* ref_count was 0: remove from tmp_obj_list and add at the
            end of gc_obj_list */
@@ -6854,6 +6903,7 @@ static void gc_scan_incref_child(JSRuntime *rt, JSGCObjectHeader *p)
 static void gc_scan_incref_child2(JSRuntime *rt, JSGCObjectHeader *p)
 {
     js_rc(p)->ref_count++;
+    TRACE_GC_OBJ("gc_inc", p, 1);
 }
 
 static void gc_scan(JSRuntime *rt)
@@ -6928,6 +6978,7 @@ static void gc_free_cycles(JSRuntime *rt)
             /* keep the object because there are weak references to it */
             js_rc(p)->mark = 0;
         } else {
+            TRACE_GC_OBJ("release", p, 0);
             js_free_rt(rt, p);
         }
     }
@@ -54588,6 +54639,7 @@ static void js_weakref_free(JSRuntime *rt, JSValue val)
            free_zero_refcount() */
         if (p->weakref_count == 0 && js_rc(p)->ref_count == 0 &&
             js_rc(p)->mark == 0) {
+            TRACE_OBJ("release", p, 0);
             js_free_rt(rt, p);
         }
     } else if (JS_VALUE_GET_TAG(val) == JS_TAG_SYMBOL) {

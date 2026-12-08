@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\string-validate-input.js","milliseconds":9.090087890625,"validation":{"upstream":"passed"}}
+
+--- STDERR ---

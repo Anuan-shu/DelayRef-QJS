@@ -1,9 +1,11 @@
 param(
     [string]$Label = 'candidate',
     [string]$Source = 'quickjs-master',
-    [int]$Jobs = 2
+    [int]$Jobs = 2,
+    [switch]$ObjectRcTrace
 )
 $ErrorActionPreference = 'Stop'
+if ($ObjectRcTrace -and -not $PSBoundParameters.ContainsKey('Label')) { $Label = 'candidate-rc-trace' }
 if ($Label -notmatch '^[A-Za-z0-9_-]+$') { throw 'Label must contain only ASCII letters, numbers, underscore or dash.' }
 $projectDir = Split-Path -Parent $PSScriptRoot
 $sourceDir = (Resolve-Path -LiteralPath (Join-Path $projectDir $Source)).Path
@@ -17,7 +19,12 @@ New-Item -ItemType Directory -Path $destination -Force | Out-Null
 Push-Location $sourceDir
 try {
     # Rebuild so objects cannot silently retain flags from a previous build.
-    & $makePath -B "-j$Jobs" qjs.exe CONFIG_WIN32=y CROSS_PREFIX= 2>&1 | Tee-Object -FilePath (Join-Path $destination 'build.log')
+    $makeArgs = @('-B', "-j$Jobs", 'qjs.exe', 'CONFIG_WIN32=y', 'CROSS_PREFIX=')
+    if ($ObjectRcTrace) {
+        # Target-specific CFLAGS propagate to prerequisites without replacing the Makefile flags.
+        $makeArgs += '--eval=qjs.exe: CFLAGS += -DCONFIG_OBJECT_RC_TRACE'
+    }
+    & $makePath @makeArgs 2>&1 | Tee-Object -FilePath (Join-Path $destination 'build.log')
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $sourceDir 'qjs.exe') -Destination (Join-Path $destination 'qjs.exe')
     $metadata = [ordered]@{
@@ -25,7 +32,7 @@ try {
         source = $sourceDir
         version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
         gcc = (& $gccPath --version | Select-Object -First 1)
-        command = "make -B -j$Jobs qjs.exe CONFIG_WIN32=y CROSS_PREFIX="
+        command = 'make ' + (($makeArgs | ForEach-Object { if ($_ -match ' ') { '"' + $_ + '"' } else { $_ } }) -join ' ')
         built_at_utc = [DateTime]::UtcNow.ToString('o')
         binary_sha256 = (Get-FileHash -LiteralPath (Join-Path $destination 'qjs.exe') -Algorithm SHA256).Hash.ToLower()
         sources = @(Get-ChildItem -LiteralPath $sourceDir -Recurse -File | Where-Object { $_.Extension -in '.c','.h' -or $_.Name -in 'Makefile','VERSION' } | ForEach-Object {

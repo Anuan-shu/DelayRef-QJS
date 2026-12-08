@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\date-format-xparb.js","milliseconds":18.544921875,"validation":{"upstream":"passed"}}
+
+--- STDERR ---

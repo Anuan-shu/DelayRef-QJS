@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\crypto-aes.js","milliseconds":12.573974609375,"validation":{"upstream":"passed"}}
+
+--- STDERR ---

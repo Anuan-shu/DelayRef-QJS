@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\string-fasta.js","milliseconds":20.684814453125,"validation":{"upstream":"passed"}}
+
+--- STDERR ---

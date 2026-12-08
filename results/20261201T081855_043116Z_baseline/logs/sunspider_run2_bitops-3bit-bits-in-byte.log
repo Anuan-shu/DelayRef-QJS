@@ -1,0 +1,3 @@
+@@QJS_BENCH@@{"test":"benchmarks\\SunSpider\\tests\\sunspider-1.0.1\\bitops-3bit-bits-in-byte.js","milliseconds":7.04296875,"validation":{"upstream":"passed"}}
+
+--- STDERR ---

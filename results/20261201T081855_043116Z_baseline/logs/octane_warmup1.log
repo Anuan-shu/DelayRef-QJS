@@ -1,0 +1,21 @@
+Richards: 1277
+DeltaBlue: 982
+Crypto: 1258
+RayTrace: 1992
+EarleyBoyer: 2581
+RegExp: 492
+Splay: 3732
+SplayLatency: 8049
+NavierStokes: 2829
+PdfJS: 5538
+Mandreel: 1183
+MandreelLatency: 10364
+Gameboy: 8844
+CodeLoad: 16241
+Box2D: 3874
+zlib: 2034
+Typescript: 12704
+----
+Score (version 9): 3171
+
+--- STDERR ---
