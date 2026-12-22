@@ -1,0 +1,81 @@
+"""Offline regressions: python -B -m unittest discover -s scripts/object-rc-trace/tests"""
+import csv
+from pathlib import Path
+import unittest
+from uuid import uuid4
+
+from analyze_trace import BASE, CONTEXT, analyze
+from test_object_rc_trace import check_trace
+
+
+class TraceFormatTest(unittest.TestCase):
+    def setUp(self):
+        work = Path.cwd() / ('.rc-test-' + uuid4().hex)
+        work.mkdir()
+        self.addCleanup(work.rmdir)
+        for name in ('trace.csv', 'trace-by-object.csv', 'trace-by-object-events.csv'):
+            self.addCleanup((work / name).unlink, missing_ok=True)
+        self.path = work / 'trace.csv'
+
+    def make_trace(self, enriched):
+        # Reuse address A for the second allocation; make references to self
+        # so both owner and source bases must follow the current lifetime ID.
+        columns = [*BASE, *(CONTEXT + ('extra',) if enriched else ())]
+        rows = []
+        with self.path.open('w', newline='', encoding='utf-8') as out:
+            writer = csv.DictWriter(out, columns)
+            writer.writeheader()
+            for lifetime in range(2):
+                for event, before, after in [('alloc', 0, 1), ('inc', 1, 2), ('dec', 2, 1),
+                                             ('dec', 1, 0), ('free_rc', 0, 0), ('release', 0, 0)]:
+                    row = dict(seq=str(len(rows) + 1), event=event, object='A',
+                               before=str(before), after=str(after))
+                    if enriched:
+                        row.update(frame_id='1', pc='10', opcode='get_loc0', owner='unknown',
+                                   owner_index='-1', reason='unknown', owner_base='unknown',
+                                   source='unknown', source_index='-1', source_base='unknown',
+                                   function='fn', extra='opaque,metadata')
+                        if event == 'inc':
+                            row.update(owner='stack', owner_index='0', reason='copy_element',
+                                       opcode='get_array_el', source='array_element', source_base='A', source_index='2')
+                        if event == 'dec' and before == 2:
+                            row.update(owner='array_element', owner_base='A', owner_index='2',
+                                       opcode='put_array_el', reason='overwrite_element')
+                    writer.writerow(row)
+                    rows.append(row)
+        return rows
+
+    def check_format(self, enriched):
+        rows = self.make_trace(enriched)
+        check_trace(self.path, probe=False)
+        analyze(self.path)
+        with self.path.with_name('trace-by-object-events.csv').open(newline='', encoding='utf-8-sig') as f:
+            reader = csv.DictReader(f)
+            actual = list(reader)
+        self.assertEqual(len(actual), len(rows))
+        for i, (raw, detail) in enumerate(zip(rows, actual)):
+            ident = f'OBJ-{i // 6 + 1:04}'
+            expected = {('address' if k == 'object' else k): v for k, v in raw.items()}
+            expected['object_id'] = ident
+            if enriched:
+                for role in ('source', 'owner'):
+                    expected[role + '_object_id'] = ident if raw[role + '_base'] == 'A' else ''
+            self.assertEqual(detail, expected)
+        with self.path.with_name('trace-by-object.csv').open(newline='', encoding='utf-8-sig') as f:
+            self.assertEqual([(r['object_id'], r['peak_rc'], r['inc'], r['dec']) for r in csv.DictReader(f)],
+                             [('OBJ-0001', '2', '1', '2'), ('OBJ-0002', '2', '1', '2')])
+
+    def test_v1(self):
+        self.check_format(False)
+
+    def test_v2_preserves_metadata_and_resolves_reused_bases(self):
+        self.check_format(True)
+
+    def test_valid_counts_not_sufficient_for_bubble_attribution(self):
+        self.make_trace(True)
+        with self.assertRaisesRegex(ValueError, 'no sort frame'):
+            check_trace(self.path, probe=False, bubble=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

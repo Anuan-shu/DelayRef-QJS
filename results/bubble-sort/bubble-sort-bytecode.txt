@@ -1,0 +1,291 @@
+﻿../scripts/object-rc-trace/examples/bubble-sort.js:2:1: function: bubbleSort
+  args: items
+  locals:
+    0: let end [next:-1]
+    1: let swapped [next:0]
+    2: let i [next:1]
+    3: const left [next:2]
+    4: const right [next:3]
+  stack_size: 3
+  var_ref_count: 0
+  opcodes:
+;; function bubbleSort(items) {
+
+    0  5E 00 00                   set_loc_uninitialized 0: end
+
+;;     for (let end = items.length - 1; end > 0; --end) {
+
+    3  D5                         get_arg0 0: items
+    4  ED                         get_length
+    5  BA                         push_1 1
+    6  9C                         sub
+    7  CD                         put_loc0 0: end
+    8  5F 00 00               8:  get_loc_check 0: end
+   11  B9                         push_0 0
+   12  A3                         gt
+   13  EE 6A                      if_false8 120
+   15  5E 01 00                   set_loc_uninitialized 1: swapped
+   18  09                         push_false
+
+;;         let swapped = false;
+
+   19  CE                         put_loc1 1: swapped
+   20  5E 02 00                   set_loc_uninitialized 2: i
+   23  B9                         push_0 0
+
+;;         for (let i = 0; i < end; ++i) {
+
+   24  CF                         put_loc2 2: i
+   25  5F 02 00              25:  get_loc_check 2: i
+   28  5F 00 00                   get_loc_check 0: end
+   31  A1                         lt
+   32  EE 48                      if_false8 105
+   34  5E 04 00                   set_loc_uninitialized 4: right
+   37  5E 03 00                   set_loc_uninitialized 3: left
+
+;;             const left = items[i], right = items[i + 1];
+
+   40  D5                         get_arg0 0: items
+   41  5F 02 00                   get_loc_check 2: i
+   44  43                         get_array_el
+   45  D0                         put_loc3 3: left
+   46  D5                         get_arg0 0: items
+   47  5F 02 00                   get_loc_check 2: i
+   50  BA                         push_1 1
+   51  9B                         add
+   52  43                         get_array_el
+   53  C7 04                      put_loc8 4: right
+
+;;             if (left.key > right.key) {
+
+   55  5F 03 00                   get_loc_check 3: left
+   58  3D 7B 02 00 00             get_field key
+   63  5F 04 00                   get_loc_check 4: right
+   66  3D 7B 02 00 00             get_field key
+   71  A3                         gt
+   72  EE 17                      if_false8 96
+
+;;                 items[i] = right;
+
+   74  D5                         get_arg0 0: items
+   75  5F 02 00                   get_loc_check 2: i
+   78  5F 04 00                   get_loc_check 4: right
+   81  46                         put_array_el
+
+;;                 items[i + 1] = left;
+
+   82  D5                         get_arg0 0: items
+   83  5F 02 00                   get_loc_check 2: i
+   86  BA                         push_1 1
+   87  9B                         add
+   88  5F 03 00                   get_loc_check 3: left
+   91  46                         put_array_el
+
+;;                 swapped = true;
+
+   92  0A                         push_true
+   93  60 01 00                   put_loc_check 1: swapped
+   96  5F 02 00              96:  get_loc_check 2: i
+   99  8D                         inc
+  100  60 02 00                   put_loc_check 2: i
+  103  F0 B1                      goto8 25
+
+;;             }
+;;         }
+;;         if (!swapped) break;
+
+  105  5F 01 00             105:  get_loc_check 1: swapped
+  108  94                         lnot
+  109  EF 0A                      if_true8 120
+  111  5F 00 00                   get_loc_check 0: end
+  114  8C                         dec
+  115  60 00 00                   put_loc_check 0: end
+  118  F0 91                      goto8 8
+  120  29                   120:  return_undef
+
+;;     }
+;; }
+
+../scripts/object-rc-trace/examples/bubble-sort.js:18:28: function: <null>
+  args: key index
+  stack_size: 2
+  var_ref_count: 0
+  opcodes:
+;; (key, index) => ({ key, index })
+
+    0  0B                         object
+    1  D5                         get_arg0 0: key
+    2  49 7B 02 00 00             define_field key
+    7  D6                         get_arg1 1: index
+    8  49 5E 00 00 00             define_field index
+   13  28                         return
+
+
+../scripts/object-rc-trace/examples/bubble-sort.js:21:19: function: <null>
+  args: item
+  stack_size: 1
+  var_ref_count: 0
+  opcodes:
+;; item => item.index
+
+    0  D5                         get_arg0 0: item
+    1  3D 5E 00 00 00             get_field index
+    6  28                         return
+
+
+../scripts/object-rc-trace/examples/bubble-sort.js:23:22: function: <null>
+  args: item
+  stack_size: 1
+  var_ref_count: 0
+  opcodes:
+;; item => item.key
+
+    0  D5                         get_arg0 0: item
+    1  3D 7B 02 00 00             get_field key
+    6  28                         return
+
+
+../scripts/object-rc-trace/examples/bubble-sort.js:17:1: function: check
+  args: keys expectedOrder
+  locals:
+    0: const items [next:-1]
+  closure vars:
+    0: var bubbleSort [global_ref0]
+    1: var Error [global_ref3]
+  stack_size: 4
+  var_ref_count: 0
+  opcodes:
+;; function check(keys, expectedOrder) {
+
+    0  5E 00 00                   set_loc_uninitialized 0: items
+
+;;     const items = keys.map((key, index) => ({ key, index }));
+
+    3  D5                         get_arg0 0: keys
+    4  3E 04 01 00 00             get_field2 map
+    9  C4 00                      fclosure8 0: [bytecode <null>]
+   11  24 01 00                   call_method 1
+   14  CD                         put_loc0 0: items
+
+;;     bubbleSort(items);
+
+   15  38 00 00                   get_var 0: bubbleSort
+   18  5F 00 00                   get_loc_check 0: items
+   21  F3                         call1 1
+   22  0E                         drop
+
+;;     // Compare original indices too: equal keys must retain their order.
+;;     if (items.map(item => item.index).join(',') !== expectedOrder.join(','))
+
+   23  5F 00 00                   get_loc_check 0: items
+   26  3E 04 01 00 00             get_field2 map
+   31  C4 01                      fclosure8 1: [bytecode <null>]
+   33  24 01 00                   call_method 1
+   36  3E 62 00 00 00             get_field2 join
+   41  04 7F 02 00 00             push_atom_value ","
+   46  24 01 00                   call_method 1
+   49  D6                         get_arg1 1: expectedOrder
+   50  3E 62 00 00 00             get_field2 join
+   55  04 7F 02 00 00             push_atom_value ","
+   60  24 01 00                   call_method 1
+   63  AA                         strict_neq
+   64  EE 16                      if_false8 87
+
+;;         throw new Error('unexpected order for [' + keys + ']');
+
+   66  38 01 00                   get_var 1: Error
+   69  11                         dup
+   70  04 80 02 00 00             push_atom_value "unexpected order for ["
+   75  D5                         get_arg0 0: keys
+   76  9B                         add
+   77  04 81 02 00 00             push_atom_value "]"
+   82  9B                         add
+   83  21 01 00                   call_constructor 1
+   86  30                         throw
+
+;;     return items.map(item => item.key);
+
+   87  5F 00 00              87:  get_loc_check 0: items
+   90  3E 04 01 00 00             get_field2 map
+   95  C4 02                      fclosure8 2: [bytecode <null>]
+   97  25 01 00                   tail_call_method 1
+
+;; }
+
+../scripts/object-rc-trace/examples/bubble-sort.js:1:1: function: <eval>
+  locals:
+    0: var <ret>
+  closure vars:
+    0: var bubbleSort [global_decl]
+    1: var check [global_decl]
+    2: const result [global_decl]
+    3: var Error [global]
+    4: var console [global]
+  stack_size: 7
+  var_ref_count: 0
+  opcodes:
+    0  C4 00                      fclosure8 0: [bytecode bubbleSort]
+    2  E5                         put_var_ref0 0: bubbleSort
+    3  C4 01                      fclosure8 1: [bytecode check]
+    5  E6                         put_var_ref1 1: check
+    6  38 01 00                   get_var 1: check
+    9  BE                         push_5 5
+   10  B8                         push_minus1 -1
+   11  BC                         push_3 3
+   12  BC                         push_3 3
+   13  B9                         push_0 0
+   14  26 05 00                   array_from 5
+   17  BA                         push_1 1
+   18  BD                         push_4 4
+   19  BB                         push_2 2
+   20  BC                         push_3 3
+   21  B9                         push_0 0
+   22  26 05 00                   array_from 5
+   25  F4                         call2 2
+   26  3A 02 00                   put_var_init 2: result
+   29  38 01 00                   get_var 1: check
+   32  26 00 00                   array_from 0
+   35  26 00 00                   array_from 0
+   38  F4                         call2 2
+   39  CD                         put_loc0 0: "<ret>"
+   40  38 01 00                   get_var 1: check
+   43  C0                         push_7 7
+   44  26 01 00                   array_from 1
+   47  B9                         push_0 0
+   48  26 01 00                   array_from 1
+   51  F4                         call2 2
+   52  CD                         put_loc0 0: "<ret>"
+   53  38 01 00                   get_var 1: check
+   56  BA                         push_1 1
+   57  BB                         push_2 2
+   58  BC                         push_3 3
+   59  26 03 00                   array_from 3
+   62  B9                         push_0 0
+   63  BA                         push_1 1
+   64  BB                         push_2 2
+   65  26 03 00                   array_from 3
+   68  F4                         call2 2
+   69  CD                         put_loc0 0: "<ret>"
+   70  38 01 00                   get_var 1: check
+   73  BC                         push_3 3
+   74  BB                         push_2 2
+   75  BA                         push_1 1
+   76  26 03 00                   array_from 3
+   79  BB                         push_2 2
+   80  BA                         push_1 1
+   81  B9                         push_0 0
+   82  26 03 00                   array_from 3
+   85  F4                         call2 2
+   86  CD                         put_loc0 0: "<ret>"
+   87  38 04 00                   get_var 4: console
+   90  3E 6D 02 00 00             get_field2 log
+   95  04 83 02 00 00             push_atom_value "PASS: 5 cases; [5,-1,3,3,0] -> ["
+  100  38 02 00                   get_var 2: result
+  103  9B                         add
+  104  04 81 02 00 00             push_atom_value "]"
+  109  9B                         add
+  110  24 01 00                   call_method 1
+  113  D1                         set_loc0 0: "<ret>"
+  114  28                         return
+
+PASS: 5 cases; [5,-1,3,3,0] -> [-1,0,3,3,5]
