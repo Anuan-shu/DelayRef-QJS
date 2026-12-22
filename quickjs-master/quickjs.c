@@ -120,6 +120,66 @@
 #endif
 
 #ifdef CONFIG_OBJECT_RC_TRACE
+/* 线程局部变量记录本次调用，避免用可能重复使用的 JSStackFrame 地址标识调用。
+   每次进入 JS_CallInternal（包括原生调用）时都暂时隐藏调用方的追踪信息。 */
+typedef struct {
+    uint64_t id;
+    int pc;
+    const char *opcode, *function;
+} RCTraceFrame;
+static _Thread_local RCTraceFrame rc_frame;
+static uint64_t rc_last_frame;
+#ifdef CONFIG_ATOMICS
+static pthread_mutex_t rc_lock = PTHREAD_MUTEX_INITIALIZER;
+#define RC_LOCK() pthread_mutex_lock(&rc_lock)
+#define RC_UNLOCK() pthread_mutex_unlock(&rc_lock)
+#else
+#define RC_LOCK() ((void)0)
+#define RC_UNLOCK() ((void)0)
+#endif
+static void rc_enter_bytecode(void)
+{
+    RC_LOCK();
+    rc_frame.id = ++rc_last_frame;
+    RC_UNLOCK();
+}
+static const char *const rc_opcode_names[256] = {
+#define DEF(id, size, n_pop, n_push, f) #id,
+#define def(id, size, n_pop, n_push, f)
+#include "quickjs-opcode.h"
+};
+/* 设置标记后立即执行引用计数操作，中间不能回调或分配内存。
+   记录事件时要在计数归零触发析构之前取走标记。 */
+typedef struct {
+    const char *owner, *reason, *source;
+    const void *base, *src_base;
+    int64_t index, src_index;
+} RCTraceEdge;
+static _Thread_local RCTraceEdge rc_edge;
+static _Thread_local int rc_edge_set;
+static inline void rc_mark_edge(JSValueConst v, RCTraceEdge edge)
+{
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT) {
+        rc_edge = edge;
+        rc_edge_set = 1;
+    }
+}
+static inline JSValue rc_dup_edge(JSContext *ctx, JSValueConst v, RCTraceEdge edge)
+{
+    rc_mark_edge(v, edge);
+    return JS_DupValue(ctx, v);
+}
+static inline void rc_free_edge(JSContext *ctx, JSValue v, RCTraceEdge edge)
+{
+    rc_mark_edge(v, edge);
+    JS_FreeValue(ctx, v);
+}
+#define TRACE_DUP_EDGE(ctx,v,o,i,b,r,s,j,t) rc_dup_edge(ctx,v,(RCTraceEdge){o,r,s,b,t,i,j})
+#define TRACE_FREE_BASE(ctx,v,o,i,b,r) rc_free_edge(ctx,v,(RCTraceEdge){o,r,"unknown",b,NULL,i,-1})
+#define TRACE_DUP_FROM(ctx,v,o,i,b,r,s,j) TRACE_DUP_EDGE(ctx,v,o,i,b,r,s,j,NULL)
+#define TRACE_DUP(ctx,v,o,i,r) TRACE_DUP_FROM(ctx,v,o,i,NULL,r,"unknown",-1)
+#define TRACE_FREE(ctx,v,o,i,r) TRACE_FREE_BASE(ctx,v,o,i,NULL,r)
+
 /* Process-wide sequence also orders events from worker runtimes. No JS
    allocations, object layout changes or extra strong/weak references. */
 void JS_TraceObjectRC(const char *event, void *obj, int before, int after)
@@ -127,10 +187,12 @@ void JS_TraceObjectRC(const char *event, void *obj, int before, int after)
     static FILE *out;
     static int initialized;
     static uint64_t seq;
-#ifdef CONFIG_ATOMICS
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
-#endif
+    static const RCTraceEdge unknown = {"unknown", "unknown", "unknown", NULL, NULL, -1, -1};
+    const RCTraceEdge *edge = rc_edge_set ? &rc_edge : &unknown;
+    char base[2 * sizeof(void *) + 8] = "unknown";
+    char src_base[2 * sizeof(void *) + 8] = "unknown";
+    rc_edge_set = 0;
+    RC_LOCK();
     if (!initialized) {
         const char *path = getenv("QJS_OBJECT_RC_TRACE");
         initialized = 1;
@@ -139,17 +201,27 @@ void JS_TraceObjectRC(const char *event, void *obj, int before, int after)
             if (!out)
                 perror("QJS_OBJECT_RC_TRACE");
             else
-                fputs("seq,event,object,before,after\n", out);
+                fputs("seq,event,object,before,after,frame_id,pc,opcode,owner,owner_index,reason,owner_base,source,source_index,source_base,function\n", out);
         }
     }
-    if (out && fprintf(out, "%" PRIu64 ",%s,%p,%d,%d\n", ++seq, event, obj, before, after) < 0) {
-        perror("QJS_OBJECT_RC_TRACE write");
-        fclose(out);
-        out = NULL;
+    if (out) {
+        if (edge->base)
+            snprintf(base, sizeof(base), "%p", (void *)edge->base);
+        if (edge->src_base)
+            snprintf(src_base, sizeof(src_base), "%p", (void *)edge->src_base);
+        if (fprintf(out, "%" PRIu64 ",%s,%p,%d,%d,%" PRIu64 ",%d,%s,%s,%" PRId64 ",%s,%s,%s,%" PRId64 ",%s,%s\n",
+                    ++seq, event, obj, before, after, rc_frame.id,
+                    rc_frame.opcode ? rc_frame.pc : -1,
+                    rc_frame.opcode ? rc_frame.opcode : "unknown",
+                    edge->owner, edge->index, edge->reason, base,
+                    edge->source, edge->src_index, src_base,
+                    rc_frame.function ? rc_frame.function : "unknown") < 0) {
+            perror("QJS_OBJECT_RC_TRACE write");
+            fclose(out);
+            out = NULL;
+        }
     }
-#ifdef CONFIG_ATOMICS
-    pthread_mutex_unlock(&lock);
-#endif
+    RC_UNLOCK();
 }
 #define TRACE_OBJ(event, p, delta) \
     JS_TraceObjectRC(event, (p), js_rc(p)->ref_count - (delta), js_rc(p)->ref_count)
@@ -158,6 +230,11 @@ void JS_TraceObjectRC(const char *event, void *obj, int before, int after)
         TRACE_OBJ(event, p, delta); \
 } while (0)
 #else
+#define TRACE_DUP_EDGE(ctx,v,o,i,b,r,s,j,t) JS_DupValue(ctx,v)
+#define TRACE_DUP_FROM(ctx,v,o,i,b,r,s,j) JS_DupValue(ctx,v)
+#define TRACE_DUP(ctx,v,o,i,r) JS_DupValue(ctx,v)
+#define TRACE_FREE_BASE(ctx,v,o,i,b,r) JS_FreeValue(ctx,v)
+#define TRACE_FREE(ctx,v,o,i,r) JS_FreeValue(ctx,v)
 #define TRACE_OBJ(event, p, delta) ((void)0)
 #define TRACE_GC_OBJ(event, p, delta) ((void)0)
 #endif
@@ -2771,6 +2848,22 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
     *pval = new_val;
     JS_FreeValue(ctx, old_val);
 }
+
+/* 沿用 set_value 先写新值、再释放旧值的顺序，避免析构函数使槽位失效。
+   新引用直接转移给目标槽，无需增加引用计数。 */
+#ifdef CONFIG_OBJECT_RC_TRACE
+static inline void rc_replace_slot(JSContext *ctx, JSValue *slot, JSValue value,
+                                   const char *owner, int64_t index,
+                                   JSObject *base, const char *reason)
+{
+    JSValue old = *slot;
+    *slot = value;
+    TRACE_FREE_BASE(ctx, old, owner, index, base, reason);
+}
+#define RC_REPLACE(ctx,slot,v,o,i,b,r) rc_replace_slot(ctx,slot,v,o,i,b,r)
+#else
+#define RC_REPLACE(ctx,slot,v,o,i,b,r) set_value(ctx,slot,v)
+#endif
 
 void JS_SetClassProto(JSContext *ctx, JSClassID class_id, JSValue obj)
 {
@@ -18274,9 +18367,199 @@ typedef enum {
 #define FUNC_RET_YIELD_STAR    2
 #define FUNC_RET_INITIAL_YIELD 3
 
+#ifdef CONFIG_DEFERRED_RC
+/* 每个求值栈槽对应一个来源编号，独立于 JSValue 保存。
+   0 表示沿用原有计数规则，非零值为来源在 vardefs 中的下标加 1。
+   即使参数槽复用调用方的 argv，也按当前函数的形参编号记录。 */
+typedef struct {
+    JSValue *base;
+    const JSFunctionBytecode *bc;
+    uint32_t *source;
+    unsigned int active;
+} JSBorrowStack;
+
+static inline size_t borrow_table_size(const JSFunctionBytecode *bc)
+{
+    return bc->func_kind == JS_FUNC_NORMAL ?
+        sizeof(uint32_t) * bc->stack_size : 0;
+}
+
+static inline void borrow_init(JSBorrowStack *s, const JSFunctionBytecode *bc,
+                               JSValue *base, uint32_t *table)
+{
+    s->base = base;
+    s->bc = bc;
+    s->active = 0;
+    s->source = borrow_table_size(bc) ? table : NULL;
+    if (s->source)
+        memset(s->source, 0, borrow_table_size(bc));
+}
+
+static inline uint32_t borrow_source_id(const JSBorrowStack *s, BOOL is_arg,
+                                       unsigned int index)
+{
+    assert(index < (is_arg ? s->bc->arg_count : s->bc->var_count));
+    return 1u + (is_arg ? 0 : s->bc->arg_count) + index;
+}
+
+static inline uint32_t borrow_source(const JSBorrowStack *s, JSValue *slot)
+{
+    assert(slot >= s->base && slot < s->base + s->bc->stack_size);
+    return s->source ? s->source[slot - s->base] : 0;
+}
+
+/* 加载、复制和移动都要求目标槽空闲。栈顶指针 sp 由调用方维护。 */
+static inline void borrow_load(JSContext *ctx, JSBorrowStack *s, JSValue *dst,
+                               const JSStackFrame *sf, BOOL is_arg, unsigned int index)
+{
+    uint32_t id = borrow_source_id(s, is_arg, index);
+    JSValue v = (is_arg ? sf->arg_buf : sf->var_buf)[index];
+
+    assert(!borrow_source(s, dst));
+    if (s->source && JS_IsObject(v) && s->bc->vardefs &&
+        !s->bc->vardefs[id - 1].is_captured) {
+        *dst = v;
+        s->source[dst - s->base] = id;
+        s->active++;
+    } else {
+        *dst = TRACE_DUP_FROM(ctx, v, "stack", dst - s->base, NULL,
+                              "load_slot", is_arg ? "arg" : "local", index);
+    }
+}
+
+static inline void borrow_copy(JSContext *ctx, JSBorrowStack *s,
+                               JSValue *dst, JSValue *src)
+{
+    uint32_t id = borrow_source(s, src);
+    assert(dst != src && !borrow_source(s, dst));
+    if (id) {
+        *dst = *src;
+        s->source[dst - s->base] = id;
+        s->active++;
+    } else {
+        *dst = TRACE_DUP_FROM(ctx, *src, "stack", dst - s->base, NULL,
+                              "copy_stack", "stack", src - s->base);
+    }
+}
+
+static inline void borrow_move(JSBorrowStack *s, JSValue *dst, JSValue *src)
+{
+    uint32_t id = borrow_source(s, src);
+    assert(dst != src && !borrow_source(s, dst));
+    *dst = *src;
+    *src = JS_UNDEFINED;
+    if (id) {
+        s->source[dst - s->base] = id;
+        s->source[src - s->base] = 0;
+    }
+}
+
+/* 只清除借用关系，不修改对象的引用计数。 */
+static inline void borrow_clear(JSBorrowStack *s, JSValue *slot)
+{
+    assert(s->active && borrow_source(s, slot));
+    s->source[slot - s->base] = 0;
+    s->active--;
+}
+
+static inline void borrow_drop(JSContext *ctx, JSBorrowStack *s, JSValue *slot,
+                               const char *reason)
+{
+    JSValue v = *slot;
+    *slot = JS_UNDEFINED;
+    if (borrow_source(s, slot))
+        borrow_clear(s, slot);
+    else
+        TRACE_FREE(ctx, v, "stack", slot - s->base, reason);
+}
+
+/* 仅在借用值需要独立存活时补一次计数，重复调用不会再次增加计数。 */
+static inline void borrow_ensure_owned(JSContext *ctx, JSBorrowStack *s,
+                                       JSValue *slot, const char *reason)
+{
+    uint32_t id = borrow_source(s, slot);
+    if (!id)
+        return;
+    assert(JS_IsObject(*slot));
+    *slot = TRACE_DUP_FROM(ctx, *slot, "stack", slot - s->base, NULL, reason,
+                           id <= s->bc->arg_count ? "arg" : "local",
+                           id <= s->bc->arg_count ? id - 1 : id - 1 - s->bc->arg_count);
+    borrow_clear(s, slot);
+}
+
+static inline JSValue borrow_take_owned(JSContext *ctx, JSBorrowStack *s,
+                                        JSValue *slot)
+{
+    JSValue v;
+    borrow_ensure_owned(ctx, s, slot, "borrow_transfer");
+    v = *slot;
+    *slot = JS_UNDEFINED;
+    return v;
+}
+
+/* 只扫描栈顶以下的有效槽。按来源编号匹配，避免误处理指向同一对象的其他来源。
+   filter 为 0 时，对全部有效借用补计数。 */
+static inline void borrow_materialize(JSContext *ctx, JSBorrowStack *s,
+                                      JSValue *sp, uint32_t filter)
+{
+    JSValue *slot;
+    assert(sp >= s->base && sp <= s->base + s->bc->stack_size);
+    for (slot = s->base; s->active && slot < sp; slot++) {
+        if (!filter || borrow_source(s, slot) == filter)
+            borrow_ensure_owned(ctx, s, slot,
+                                filter ? "borrow_overwrite" : "borrow_fallback");
+    }
+    assert(filter || !s->active);
+}
+
+static inline void borrow_protect_source(JSContext *ctx, JSBorrowStack *s,
+                                         JSValue *sp, BOOL is_arg, unsigned int index)
+{
+    borrow_materialize(ctx, s, sp, borrow_source_id(s, is_arg, index));
+}
+
+static inline void borrow_ensure_all_owned(JSContext *ctx, JSBorrowStack *s,
+                                           JSValue *sp)
+{
+    borrow_materialize(ctx, s, sp, 0);
+}
+#endif
+
 #ifdef OPCODE_ASM_LABEL
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-label"
+#endif
+
+#ifdef CONFIG_OBJECT_RC_TRACE
+/* 字节码持有函数名对应的原子。追踪时只读取可直接写入 CSV 的 ASCII 名称，
+   避免转换、分配内存或改变原子的引用计数。 */
+static const char *rc_function_name(JSRuntime *rt, JSAtom atom)
+{
+    if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
+        JSAtomStruct *p = rt->atom_array[atom];
+        if (p && !p->is_wide_char && p->len) {
+            for (size_t i = 0; i < p->len; i++) {
+                unsigned c = p->u.str8[i];
+                if (c < 32 || c >= 127 || c == ',' || c == '"')
+                    return NULL;
+            }
+            return (const char *)p->u.str8;
+        }
+    }
+    return NULL;
+}
+static void rc_restore_frame(RCTraceFrame *saved)
+{
+    rc_frame = *saved;
+}
+#define RC_BIND_FRAME() do { rc_enter_bytecode(); rc_frame.function = rc_function_name(rt, b->func_name); } while (0)
+#define RC_FETCH(pc) (rc_frame.pc = (int)((pc) - b->byte_code_buf), \
+                      rc_frame.opcode = rc_opcode_names[*(pc)], *(pc)++)
+#define RC_END_OPCODE() (rc_frame.opcode = NULL)
+#else
+#define RC_BIND_FRAME() ((void)0)
+#define RC_FETCH(pc) (*(pc)++)
+#define RC_END_OPCODE() ((void)0)
 #endif
 
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
@@ -18294,9 +18577,20 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     JSValue *local_buf, *stack_buf, *var_buf, *arg_buf, *sp, ret_val, *pval;
     JSVarRef **var_refs;
     size_t alloca_size;
+#ifdef CONFIG_DEFERRED_RC
+    /* 当前阶段只初始化借用表。来源失效和所有退出路径接入前，
+       VM_LOAD_SLOT 仍按原有规则复制值。 */
+    JSBorrowStack borrows;
+#endif
+#ifdef CONFIG_OBJECT_RC_TRACE
+    /* 初始化期间隐藏调用方信息，在所有返回路径上恢复，
+       包括中断、不可调用、C 函数返回、异常、挂起和正常返回。 */
+    RCTraceFrame saved __attribute__((cleanup(rc_restore_frame))) = rc_frame;
+    rc_frame = (RCTraceFrame){ 0 };
+#endif
 
 #if !DIRECT_DISPATCH
-#define SWITCH(pc)      switch (opcode = *pc++)
+#define SWITCH(pc)      switch (opcode = RC_FETCH(pc))
 #define CASE(op)        case op
 #define DEFAULT         default
 #define BREAK           break
@@ -18311,7 +18605,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #include "quickjs-opcode.h"
         [ OP_COUNT ... 255 ] = &&case_default
     };
-#define SWITCH(pc)      goto *dispatch_table[opcode = *pc++];
+#define SWITCH(pc)      goto *dispatch_table[opcode = RC_FETCH(pc)];
 #ifdef OPCODE_ASM_LABEL
 #define CASE(op)        case_ ## op: asm volatile("label_" #op ":\n.globl label_" #op); dummy_case_ ## op
 #else
@@ -18331,11 +18625,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             sf = &s->frame;
             p = JS_VALUE_GET_OBJ(sf->cur_func);
             b = p->u.func.function_bytecode;
+            RC_BIND_FRAME();
             ctx = b->realm;
             var_refs = p->u.func.var_refs;
             local_buf = arg_buf = sf->arg_buf;
             var_buf = sf->var_buf;
             stack_buf = sf->var_buf + b->var_count;
+#ifdef CONFIG_DEFERRED_RC
+            borrow_init(&borrows, b, stack_buf, NULL);
+#endif
             sp = sf->cur_sp;
             sf->cur_sp = NULL; /* cur_sp is NULL if the function is running */
             pc = sf->cur_pc;
@@ -18361,6 +18659,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                          (JSValueConst *)argv, flags);
     }
     b = p->u.func.function_bytecode;
+    RC_BIND_FRAME();
 
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
         arg_allocated_size = b->arg_count;
@@ -18371,6 +18670,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     alloca_size = sizeof(JSValue) * (arg_allocated_size + b->var_count +
                                      b->stack_size) +
         sizeof(JSVarRef *) * b->var_ref_count;
+#ifdef CONFIG_DEFERRED_RC
+    alloca_size += borrow_table_size(b);
+#endif
     if (js_check_stack_overflow(rt, alloca_size))
         return JS_ThrowStackOverflow(caller_ctx);
 
@@ -18399,6 +18701,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
     stack_buf = var_buf + b->var_count;
     sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size);
+#ifdef CONFIG_DEFERRED_RC
+    /* 来源表紧跟在指针数组之后，起始地址满足 uint32_t 的对齐要求。 */
+    borrow_init(&borrows, b, stack_buf, (uint32_t *)(sf->var_refs + b->var_ref_count));
+#endif
     for(i = 0; i < b->var_ref_count; i++)
         sf->var_refs[i] = NULL;
     sp = stack_buf;
@@ -19069,13 +19375,35 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
             }
             BREAK;
+/* 操作数只求值一次，因为 get_loc8 会推进 pc。
+   在移动 sp 前计算目标栈槽相对于当前帧栈底的下标。 */
+#define VM_LOAD_SLOT(buf, kind, operand) do {                             \
+            int slot_i = (operand);                                      \
+            sp[0] = TRACE_DUP_FROM(ctx, (buf)[slot_i], "stack",          \
+                                   sp - stack_buf, NULL, "load_slot",    \
+                                   kind, slot_i);                        \
+            sp++;                                                        \
+        } while (0)
+#define VM_PUT_SLOT(buf, kind, operand) do {                              \
+            int slot_i = (operand);                                      \
+            RC_REPLACE(ctx, &(buf)[slot_i], sp[-1], kind, slot_i,        \
+                       NULL, "overwrite_slot");                          \
+            sp--;                                                        \
+        } while (0)
+#define VM_SET_SLOT(buf, kind, operand) do {                              \
+            int slot_i = (operand);                                      \
+            JSValue copy = TRACE_DUP_FROM(ctx, sp[-1], kind, slot_i,     \
+                                          NULL, "copy_to_slot", "stack", \
+                                          sp - stack_buf - 1);           \
+            RC_REPLACE(ctx, &(buf)[slot_i], copy, kind, slot_i,          \
+                       NULL, "overwrite_slot");                          \
+        } while (0)
         CASE(OP_get_loc):
             {
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                sp[0] = JS_DupValue(ctx, var_buf[idx]);
-                sp++;
+                VM_LOAD_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_put_loc):
@@ -19083,8 +19411,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                set_value(ctx, &var_buf[idx], sp[-1]);
-                sp--;
+                VM_PUT_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_set_loc):
@@ -19092,7 +19419,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                set_value(ctx, &var_buf[idx], JS_DupValue(ctx, sp[-1]));
+                VM_SET_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_get_arg):
@@ -19100,8 +19427,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                sp[0] = JS_DupValue(ctx, arg_buf[idx]);
-                sp++;
+                VM_LOAD_SLOT(arg_buf, "arg", idx);
             }
             BREAK;
         CASE(OP_put_arg):
@@ -19109,8 +19435,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                set_value(ctx, &arg_buf[idx], sp[-1]);
-                sp--;
+                VM_PUT_SLOT(arg_buf, "arg", idx);
             }
             BREAK;
         CASE(OP_set_arg):
@@ -19118,39 +19443,39 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                set_value(ctx, &arg_buf[idx], JS_DupValue(ctx, sp[-1]));
+                VM_SET_SLOT(arg_buf, "arg", idx);
             }
             BREAK;
 
 #if SHORT_OPCODES
-        CASE(OP_get_loc8): *sp++ = JS_DupValue(ctx, var_buf[*pc++]); BREAK;
-        CASE(OP_put_loc8): set_value(ctx, &var_buf[*pc++], *--sp); BREAK;
-        CASE(OP_set_loc8): set_value(ctx, &var_buf[*pc++], JS_DupValue(ctx, sp[-1])); BREAK;
+        CASE(OP_get_loc8): VM_LOAD_SLOT(var_buf, "local", *pc++); BREAK;
+        CASE(OP_put_loc8): VM_PUT_SLOT(var_buf, "local", *pc++); BREAK;
+        CASE(OP_set_loc8): VM_SET_SLOT(var_buf, "local", *pc++); BREAK;
 
-        CASE(OP_get_loc0): *sp++ = JS_DupValue(ctx, var_buf[0]); BREAK;
-        CASE(OP_get_loc1): *sp++ = JS_DupValue(ctx, var_buf[1]); BREAK;
-        CASE(OP_get_loc2): *sp++ = JS_DupValue(ctx, var_buf[2]); BREAK;
-        CASE(OP_get_loc3): *sp++ = JS_DupValue(ctx, var_buf[3]); BREAK;
-        CASE(OP_put_loc0): set_value(ctx, &var_buf[0], *--sp); BREAK;
-        CASE(OP_put_loc1): set_value(ctx, &var_buf[1], *--sp); BREAK;
-        CASE(OP_put_loc2): set_value(ctx, &var_buf[2], *--sp); BREAK;
-        CASE(OP_put_loc3): set_value(ctx, &var_buf[3], *--sp); BREAK;
-        CASE(OP_set_loc0): set_value(ctx, &var_buf[0], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_set_loc1): set_value(ctx, &var_buf[1], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_set_loc2): set_value(ctx, &var_buf[2], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_set_loc3): set_value(ctx, &var_buf[3], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_get_arg0): *sp++ = JS_DupValue(ctx, arg_buf[0]); BREAK;
-        CASE(OP_get_arg1): *sp++ = JS_DupValue(ctx, arg_buf[1]); BREAK;
-        CASE(OP_get_arg2): *sp++ = JS_DupValue(ctx, arg_buf[2]); BREAK;
-        CASE(OP_get_arg3): *sp++ = JS_DupValue(ctx, arg_buf[3]); BREAK;
-        CASE(OP_put_arg0): set_value(ctx, &arg_buf[0], *--sp); BREAK;
-        CASE(OP_put_arg1): set_value(ctx, &arg_buf[1], *--sp); BREAK;
-        CASE(OP_put_arg2): set_value(ctx, &arg_buf[2], *--sp); BREAK;
-        CASE(OP_put_arg3): set_value(ctx, &arg_buf[3], *--sp); BREAK;
-        CASE(OP_set_arg0): set_value(ctx, &arg_buf[0], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_set_arg1): set_value(ctx, &arg_buf[1], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_set_arg2): set_value(ctx, &arg_buf[2], JS_DupValue(ctx, sp[-1])); BREAK;
-        CASE(OP_set_arg3): set_value(ctx, &arg_buf[3], JS_DupValue(ctx, sp[-1])); BREAK;
+        CASE(OP_get_loc0): VM_LOAD_SLOT(var_buf, "local", 0); BREAK;
+        CASE(OP_get_loc1): VM_LOAD_SLOT(var_buf, "local", 1); BREAK;
+        CASE(OP_get_loc2): VM_LOAD_SLOT(var_buf, "local", 2); BREAK;
+        CASE(OP_get_loc3): VM_LOAD_SLOT(var_buf, "local", 3); BREAK;
+        CASE(OP_put_loc0): VM_PUT_SLOT(var_buf, "local", 0); BREAK;
+        CASE(OP_put_loc1): VM_PUT_SLOT(var_buf, "local", 1); BREAK;
+        CASE(OP_put_loc2): VM_PUT_SLOT(var_buf, "local", 2); BREAK;
+        CASE(OP_put_loc3): VM_PUT_SLOT(var_buf, "local", 3); BREAK;
+        CASE(OP_set_loc0): VM_SET_SLOT(var_buf, "local", 0); BREAK;
+        CASE(OP_set_loc1): VM_SET_SLOT(var_buf, "local", 1); BREAK;
+        CASE(OP_set_loc2): VM_SET_SLOT(var_buf, "local", 2); BREAK;
+        CASE(OP_set_loc3): VM_SET_SLOT(var_buf, "local", 3); BREAK;
+        CASE(OP_get_arg0): VM_LOAD_SLOT(arg_buf, "arg", 0); BREAK;
+        CASE(OP_get_arg1): VM_LOAD_SLOT(arg_buf, "arg", 1); BREAK;
+        CASE(OP_get_arg2): VM_LOAD_SLOT(arg_buf, "arg", 2); BREAK;
+        CASE(OP_get_arg3): VM_LOAD_SLOT(arg_buf, "arg", 3); BREAK;
+        CASE(OP_put_arg0): VM_PUT_SLOT(arg_buf, "arg", 0); BREAK;
+        CASE(OP_put_arg1): VM_PUT_SLOT(arg_buf, "arg", 1); BREAK;
+        CASE(OP_put_arg2): VM_PUT_SLOT(arg_buf, "arg", 2); BREAK;
+        CASE(OP_put_arg3): VM_PUT_SLOT(arg_buf, "arg", 3); BREAK;
+        CASE(OP_set_arg0): VM_SET_SLOT(arg_buf, "arg", 0); BREAK;
+        CASE(OP_set_arg1): VM_SET_SLOT(arg_buf, "arg", 1); BREAK;
+        CASE(OP_set_arg2): VM_SET_SLOT(arg_buf, "arg", 2); BREAK;
+        CASE(OP_set_arg3): VM_SET_SLOT(arg_buf, "arg", 3); BREAK;
         CASE(OP_get_var_ref0): *sp++ = JS_DupValue(ctx, *var_refs[0]->pvalue); BREAK;
         CASE(OP_get_var_ref1): *sp++ = JS_DupValue(ctx, *var_refs[1]->pvalue); BREAK;
         CASE(OP_get_var_ref2): *sp++ = JS_DupValue(ctx, *var_refs[2]->pvalue); BREAK;
@@ -19239,7 +19564,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                set_value(ctx, &var_buf[idx], JS_UNINITIALIZED);
+                RC_REPLACE(ctx, &var_buf[idx], JS_UNINITIALIZED, "local", idx, NULL, "overwrite_slot");
             }
             BREAK;
         CASE(OP_get_loc_check):
@@ -19251,8 +19576,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, FALSE);
                     goto exception;
                 }
-                sp[0] = JS_DupValue(ctx, var_buf[idx]);
-                sp++;
+                VM_LOAD_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_get_loc_checkthis):
@@ -19264,8 +19588,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx, FALSE);
                     goto exception;
                 }
-                sp[0] = JS_DupValue(ctx, var_buf[idx]);
-                sp++;
+                VM_LOAD_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_put_loc_check):
@@ -19277,8 +19600,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, FALSE);
                     goto exception;
                 }
-                set_value(ctx, &var_buf[idx], sp[-1]);
-                sp--;
+                VM_PUT_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_set_loc_check):
@@ -19290,7 +19612,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, FALSE);
                     goto exception;
                 }
-                set_value(ctx, &var_buf[idx], JS_DupValue(ctx, sp[-1]));
+                VM_SET_SLOT(var_buf, "local", idx);
             }
             BREAK;
         CASE(OP_put_loc_check_init):
@@ -19302,10 +19624,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_ThrowReferenceError(ctx, "'this' can be initialized only once");
                     goto exception;
                 }
-                set_value(ctx, &var_buf[idx], sp[-1]);
-                sp--;
+                VM_PUT_SLOT(var_buf, "local", idx);
             }
             BREAK;
+
+#undef VM_LOAD_SLOT
+#undef VM_PUT_SLOT
+#undef VM_SET_SLOT
         CASE(OP_close_loc):
             {
                 int idx;
@@ -19787,7 +20112,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                             /* found */                                 \
                             if (unlikely(prs->flags & JS_PROP_TMASK))   \
                                     goto name ## _slow_path;            \
-                            val = JS_DupValue(ctx, pr->u.value);        \
+                            val = TRACE_DUP_EDGE(ctx, pr->u.value, "stack", sp - stack_buf - !keep, NULL, "copy_property", "property", atom, p);        \
                             break;                                      \
                         }                                               \
                         if (unlikely(p->is_exotic)) {                   \
@@ -19813,7 +20138,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (keep) {                                             \
                     *sp++ = val;                                        \
                 } else {                                                \
-                    JS_FreeValue(ctx, sp[-1]);                          \
+                    TRACE_FREE(ctx, sp[-1], "stack", sp - stack_buf - 1, "consume_receiver");                          \
                     sp[-1] = val;                                       \
                 }                                                       \
             }
@@ -20068,7 +20393,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         goto name ## _slow_path;                        \
                     if (unlikely(idx >= p->u.array.count))              \
                         goto name ## _slow_path;                        \
-                    val = JS_DupValue(ctx, p->u.array.u.values[idx]);   \
+                    val = TRACE_DUP_EDGE(ctx, p->u.array.u.values[idx], "stack", sp - stack_buf - 2 + keep, NULL, "copy_element", "array_element", idx, p);   \
                 } else {                                                \
                     name ## _slow_path:                                 \
                     sf->cur_pc = pc;                                    \
@@ -20084,7 +20409,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (keep) {                                             \
                     sp[-1] = val;                                       \
                 } else {                                                \
-                    JS_FreeValue(ctx, obj);                             \
+                    TRACE_FREE(ctx, obj, "stack", sp - stack_buf - 2, "consume_receiver");                             \
                     sp[-2] = val;                                       \
                     sp--;                                               \
                 }                                                       \
@@ -20112,7 +20437,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         goto get_array_el3_slow_path;
                     if (unlikely(idx >= p->u.array.count))
                         goto get_array_el3_slow_path;
-                    val = JS_DupValue(ctx, p->u.array.u.values[idx]);
+                    val = TRACE_DUP_EDGE(ctx, p->u.array.u.values[idx], "stack", sp - stack_buf, NULL, "copy_element", "array_element", idx, p);
                 } else {
                 get_array_el3_slow_path:
                     switch (JS_VALUE_GET_TAG(sp[-1])) {
@@ -20236,15 +20561,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         p->u.array.count = new_len;
                         p->u.array.u.values[idx] = sp[-1];
                     } else {
-                        set_value(ctx, &p->u.array.u.values[idx], sp[-1]);
+                        RC_REPLACE(ctx, &p->u.array.u.values[idx], sp[-1],
+                                   "array_element", idx, p, "overwrite_element");
                     }
-                    JS_FreeValue(ctx, sp[-3]);
+                    TRACE_FREE(ctx, sp[-3], "stack", sp - stack_buf - 3, "consume_receiver");
                     sp -= 3;
                 } else {
                 put_array_el_slow_path:
                     sf->cur_pc = pc;
                     ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
-                    JS_FreeValue(ctx, sp[-3]);
+                    TRACE_FREE(ctx, sp[-3], "stack", sp - stack_buf - 3, "consume_receiver");
                     sp -= 3;
                     if (unlikely(ret < 0))
                         goto exception;
@@ -21319,6 +21645,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         }
     }
  exception:
+    RC_END_OPCODE();
     if (is_backtrace_needed(ctx, rt->current_exception)) {
         /* add the backtrace information now (it is not done
            before if the exception happens in a bytecode
@@ -21356,13 +21683,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         sf->cur_sp = sp;
     } else {
     done:
+        RC_END_OPCODE();
         if (unlikely(b->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
             close_var_refs(rt, b, sf);
         }
         /* free the local variables and stack */
         for(pval = local_buf; pval < sp; pval++) {
-            JS_FreeValue(ctx, *pval);
+            /* 退出时只清理本帧持有的参数副本、局部变量和剩余求值栈槽。
+               这些释放操作不归属于任何字节码指令。 */
+            TRACE_FREE(ctx, *pval,
+                       pval < var_buf ? "arg" : pval < stack_buf ? "local" : "stack",
+                       pval - (pval < var_buf ? local_buf : pval < stack_buf ? var_buf : stack_buf),
+                       "frame_cleanup");
         }
     }
     rt->current_stack_frame = sf->prev_frame;

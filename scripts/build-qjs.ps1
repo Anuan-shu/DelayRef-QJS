@@ -2,10 +2,14 @@ param(
     [string]$Label = 'candidate',
     [string]$Source = 'quickjs-master',
     [int]$Jobs = 2,
-    [switch]$ObjectRcTrace
+    [switch]$ObjectRcTrace,
+    [switch]$DeferredRc
 )
 $ErrorActionPreference = 'Stop'
-if ($ObjectRcTrace -and -not $PSBoundParameters.ContainsKey('Label')) { $Label = 'candidate-rc-trace' }
+if (-not $PSBoundParameters.ContainsKey('Label')) {
+    if ($DeferredRc) { $Label += '-deferred-rc' }
+    if ($ObjectRcTrace) { $Label += '-rc-trace' }
+}
 if ($Label -notmatch '^[A-Za-z0-9_-]+$') { throw 'Label must contain only ASCII letters, numbers, underscore or dash.' }
 $projectDir = Split-Path -Parent $PSScriptRoot
 $sourceDir = (Resolve-Path -LiteralPath (Join-Path $projectDir $Source)).Path
@@ -18,10 +22,13 @@ $env:PATH = "$toolchainDir;$env:PATH"
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 Push-Location $sourceDir
 try {
-    # Rebuild so objects cannot silently retain flags from a previous build.
+    # 强制重新编译，避免目标文件沿用上一次构建的编译开关。
     $makeArgs = @('-B', "-j$Jobs", 'qjs.exe', 'CONFIG_WIN32=y', 'CROSS_PREFIX=')
+    if ($DeferredRc) {
+        $makeArgs += '--eval=qjs.exe: CFLAGS += -DCONFIG_DEFERRED_RC'
+    }
     if ($ObjectRcTrace) {
-        # Target-specific CFLAGS propagate to prerequisites without replacing the Makefile flags.
+        # 为 qjs.exe 及其依赖追加编译选项，保留 Makefile 中的原有设置。
         $makeArgs += '--eval=qjs.exe: CFLAGS += -DCONFIG_OBJECT_RC_TRACE'
     }
     & $makePath @makeArgs 2>&1 | Tee-Object -FilePath (Join-Path $destination 'build.log')
@@ -29,6 +36,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $sourceDir 'qjs.exe') -Destination (Join-Path $destination 'qjs.exe')
     $metadata = [ordered]@{
         label = $Label
+        deferred_rc = $DeferredRc.IsPresent
+        object_rc_trace = $ObjectRcTrace.IsPresent
         source = $sourceDir
         version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
         gcc = (& $gccPath --version | Select-Object -First 1)
