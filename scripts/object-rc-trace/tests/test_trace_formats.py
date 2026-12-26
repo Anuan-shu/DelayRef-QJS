@@ -5,7 +5,7 @@ import unittest
 from uuid import uuid4
 
 from analyze_trace import BASE, CONTEXT, analyze
-from test_object_rc_trace import check_trace, record_bubble_case
+from test_object_rc_trace import check_trace, record_bubble_case, valid_bubble_frame
 
 
 class TraceFormatTest(unittest.TestCase):
@@ -87,6 +87,19 @@ class TraceFormatTest(unittest.TestCase):
         self.assertEqual(frame['cases'], {'borrow_arg'})
         record_bubble_case(dict(row, source='local', opcode='get_field', source_index='3'), frame)
         self.assertEqual(frame['cases'], {'borrow_arg', 'borrow_local'})
+
+    def test_borrowed_receivers_need_matching_transfers(self):
+        frame = dict(cases={'frame_cleanup'}, reads={('A', '0', 'x'), ('A', '1', 'y')},
+                     overwrites={('A', '0', 'x'), ('B', '1', 'y')}, transfers=set())
+        for obj in ('x', 'y'):
+            record_bubble_case(dict(event='inc', opcode='put_array_el', owner='stack',
+                                    source='local', reason='borrow_transfer', object=obj,
+                                    owner_index='2', source_index='3'), frame)
+        self.assertFalse(valid_bubble_frame(frame))
+        frame['overwrites'].add(('A', '1', 'y'))
+        self.assertTrue(valid_bubble_frame(frame))
+        frame['transfers'].remove('x')
+        self.assertFalse(valid_bubble_frame(frame))
 
 
 if __name__ == '__main__':

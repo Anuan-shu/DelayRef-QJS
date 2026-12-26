@@ -18524,9 +18524,29 @@ static inline void borrow_ensure_all_owned(JSContext *ctx, JSBorrowStack *s,
     borrow_materialize(ctx, s, sp, 0);
 }
 
-/* 只有不触碰已有栈值的简单压栈操作和已处理借用的指令可以保留借用。
-   其余指令（包括调用、属性访问、局部变量算术更新）先补齐整个有效栈。
-   新增指令默认走保守路径，避免旧代码接管或释放没有计数的值。 */
+/* 只有对象可以借用。读取对象真值时保留 HTMLDDA 特例，不能用
+   JS_ToBoolFree 释放没有计数的对象，也不必为判断额外复制一份。 */
+static inline int borrow_to_bool(JSContext *ctx, JSBorrowStack *s, JSValue *slot)
+{
+    if (!borrow_source(s, slot))
+        return JS_ToBoolFree(ctx, *slot);
+    int result = !JS_IsHTMLDDA(ctx, *slot);
+    borrow_clear(s, slot);
+    return result;
+}
+
+/* 交换不改变借用总数，两个位置可能分别是借用值和拥有值。 */
+static inline void borrow_swap_sources(JSBorrowStack *s, JSValue *a, JSValue *b)
+{
+    if (s->active) {
+        uint32_t id = borrow_source(s, a);
+        s->source[a - s->base] = borrow_source(s, b);
+        s->source[b - s->base] = id;
+    }
+}
+
+/* 只允许已处理借用的指令保留借用。属性、数组和加法的慢路径在进入
+   可能回调或接管值的代码前补齐计数。新增指令默认走保守路径。 */
 static inline int borrow_prepare_opcode(JSContext *ctx, JSBorrowStack *s,
                                         JSValue *sp, uint8_t op)
 {
@@ -18539,7 +18559,22 @@ static inline int borrow_prepare_opcode(JSContext *ctx, JSBorrowStack *s,
         [OP_put_loc_check] = 1, [OP_set_loc_check] = 1,
         [OP_put_loc_check_init] = 1, [OP_set_loc_uninitialized] = 1,
         [OP_return] = 1, [OP_return_undef] = 1, [OP_throw] = 1,
+        [OP_drop] = 1, [OP_nip] = 1, [OP_nip1] = 1, [OP_nip_catch] = 1,
+        [OP_dup] = 1, [OP_dup1] = 1, [OP_dup2] = 1, [OP_dup3] = 1,
+        [OP_insert2] = 1, [OP_insert3] = 1, [OP_insert4] = 1,
+        [OP_perm3] = 1, [OP_perm4] = 1, [OP_perm5] = 1,
+        [OP_swap] = 1, [OP_swap2] = 1,
+        [OP_rot3l] = 1, [OP_rot3r] = 1, [OP_rot4l] = 1, [OP_rot5l] = 1,
+        [OP_if_true] = 1, [OP_if_false] = 1, [OP_lnot] = 1,
+        [OP_typeof] = 1, [OP_is_undefined_or_null] = 1,
+        [OP_strict_eq] = 1, [OP_strict_neq] = 1,
+        [OP_get_field] = 1, [OP_get_field2] = 1, [OP_put_field] = 1,
+        [OP_get_array_el] = 1, [OP_get_array_el2] = 1, [OP_get_array_el3] = 1,
+        [OP_put_array_el] = 1, [OP_add] = 1,
 #if SHORT_OPCODES
+        [OP_if_true8] = 1, [OP_if_false8] = 1, [OP_get_length] = 1,
+        [OP_is_null] = 1, [OP_is_undefined] = 1,
+        [OP_typeof_is_undefined] = 1, [OP_typeof_is_function] = 1,
         [OP_push_minus1 ... OP_push_7] = 1,
         [OP_push_i8] = 1, [OP_push_i16] = 1,
         [OP_get_loc8] = 1, [OP_put_loc8] = 1, [OP_set_loc8] = 1,
@@ -18638,6 +18673,24 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #ifdef CONFIG_DEFERRED_RC
 #define VM_FETCH(pc) borrow_prepare_opcode(ctx, &borrows, sp, RC_FETCH(pc))
 #define VM_POP_OWNED() borrow_take_owned(ctx, &borrows, --sp)
+#define VM_COPY(dst, src) borrow_copy(ctx, &borrows, &sp[dst], &sp[src])
+#define VM_MOVE(dst, src) borrow_move(&borrows, &sp[dst], &sp[src])
+#define VM_SWAP_SOURCES(a, b) borrow_swap_sources(&borrows, &sp[a], &sp[b])
+#define VM_DROP(i) borrow_drop(ctx, &borrows, &sp[i], "consume_stack")
+#define VM_DROP_RECEIVER(i) borrow_drop(ctx, &borrows, &sp[i], "consume_receiver")
+#define VM_STORE_VALUE() borrow_take_owned(ctx, &borrows, &sp[-1])
+#define VM_TO_BOOL() borrow_to_bool(ctx, &borrows, &sp[-1])
+#define VM_ENSURE_OWNED() do {                                            \
+        if (borrows.active)                                              \
+            borrow_ensure_all_owned(ctx, &borrows, sp);                  \
+    } while (0)
+/* 条件值已经弹出，仅在可能进入宿主中断处理程序时保护剩余栈值。 */
+#define VM_POLL() do {                                                   \
+        if (unlikely(ctx->interrupt_counter <= 1))                       \
+            VM_ENSURE_OWNED();                                           \
+        if (unlikely(js_poll_interrupts(ctx)))                           \
+            goto exception;                                              \
+    } while (0)
 #define VM_PROTECT_SLOT(buf, idx) do {                                    \
         if (borrows.active)                                               \
             borrow_protect_source(ctx, &borrows, sp, (buf) != var_buf, idx); \
@@ -18645,8 +18698,25 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #else
 #define VM_FETCH(pc) RC_FETCH(pc)
 #define VM_POP_OWNED() (*--sp)
+#define VM_COPY(dst, src) (sp[dst] = JS_DupValue(ctx, sp[src]))
+#define VM_MOVE(dst, src) (sp[dst] = sp[src])
+#define VM_SWAP_SOURCES(a, b) ((void)0)
+#define VM_DROP(i) JS_FreeValue(ctx, sp[i])
+#define VM_DROP_RECEIVER(i) TRACE_FREE(ctx, sp[i], "stack", sp - stack_buf + (i), "consume_receiver")
+#define VM_STORE_VALUE() sp[-1]
+#define VM_TO_BOOL() JS_ToBoolFree(ctx, sp[-1])
+#define VM_ENSURE_OWNED() ((void)0)
+#define VM_POLL() do { if (unlikely(js_poll_interrupts(ctx))) goto exception; } while (0)
 #define VM_PROTECT_SLOT(buf, idx) ((void)0)
 #endif
+
+/* 用相邻交换构造旋转和排列，值与来源始终执行同一个置换。 */
+#define VM_SWAP(a, b) do {                                               \
+        JSValue tmp = sp[a];                                             \
+        sp[a] = sp[b];                                                   \
+        sp[b] = tmp;                                                     \
+        VM_SWAP_SOURCES(a, b);                                           \
+    } while (0)
 
 #if !DIRECT_DISPATCH
 #define SWITCH(pc)      switch (opcode = VM_FETCH(pc))
@@ -18923,145 +18993,98 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
         CASE(OP_drop):
-            JS_FreeValue(ctx, sp[-1]);
+            VM_DROP(-1);
             sp--;
             BREAK;
         CASE(OP_nip):
-            JS_FreeValue(ctx, sp[-2]);
-            sp[-2] = sp[-1];
+            VM_DROP(-2);
+            VM_MOVE(-2, -1);
             sp--;
             BREAK;
         CASE(OP_nip1): /* a b c -> b c */
-            JS_FreeValue(ctx, sp[-3]);
-            sp[-3] = sp[-2];
-            sp[-2] = sp[-1];
+            VM_DROP(-3);
+            VM_MOVE(-3, -2);
+            VM_MOVE(-2, -1);
             sp--;
             BREAK;
         CASE(OP_dup):
-            sp[0] = JS_DupValue(ctx, sp[-1]);
+            VM_COPY(0, -1);
             sp++;
             BREAK;
         CASE(OP_dup2): /* a b -> a b a b */
-            sp[0] = JS_DupValue(ctx, sp[-2]);
-            sp[1] = JS_DupValue(ctx, sp[-1]);
+            VM_COPY(0, -2);
+            VM_COPY(1, -1);
             sp += 2;
             BREAK;
         CASE(OP_dup3): /* a b c -> a b c a b c */
-            sp[0] = JS_DupValue(ctx, sp[-3]);
-            sp[1] = JS_DupValue(ctx, sp[-2]);
-            sp[2] = JS_DupValue(ctx, sp[-1]);
+            VM_COPY(0, -3);
+            VM_COPY(1, -2);
+            VM_COPY(2, -1);
             sp += 3;
             BREAK;
         CASE(OP_dup1): /* a b -> a a b */
-            sp[0] = sp[-1];
-            sp[-1] = JS_DupValue(ctx, sp[-2]);
+            VM_MOVE(0, -1);
+            VM_COPY(-1, -2);
             sp++;
             BREAK;
         CASE(OP_insert2): /* obj a -> a obj a (dup_x1) */
-            sp[0] = sp[-1];
-            sp[-1] = sp[-2];
-            sp[-2] = JS_DupValue(ctx, sp[0]);
+            VM_MOVE(0, -1);
+            VM_MOVE(-1, -2);
+            VM_COPY(-2, 0);
             sp++;
             BREAK;
         CASE(OP_insert3): /* obj prop a -> a obj prop a (dup_x2) */
-            sp[0] = sp[-1];
-            sp[-1] = sp[-2];
-            sp[-2] = sp[-3];
-            sp[-3] = JS_DupValue(ctx, sp[0]);
+            VM_MOVE(0, -1);
+            VM_MOVE(-1, -2);
+            VM_MOVE(-2, -3);
+            VM_COPY(-3, 0);
             sp++;
             BREAK;
         CASE(OP_insert4): /* this obj prop a -> a this obj prop a */
-            sp[0] = sp[-1];
-            sp[-1] = sp[-2];
-            sp[-2] = sp[-3];
-            sp[-3] = sp[-4];
-            sp[-4] = JS_DupValue(ctx, sp[0]);
+            VM_MOVE(0, -1);
+            VM_MOVE(-1, -2);
+            VM_MOVE(-2, -3);
+            VM_MOVE(-3, -4);
+            VM_COPY(-4, 0);
             sp++;
             BREAK;
-        CASE(OP_perm3): /* obj a b -> a obj b (213) */
-            {
-                JSValue tmp;
-                tmp = sp[-2];
-                sp[-2] = sp[-3];
-                sp[-3] = tmp;
-            }
+        CASE(OP_perm3): /* a b c → b a c */
+            VM_SWAP(-3, -2);
             BREAK;
-        CASE(OP_rot3l): /* x a b -> a b x (231) */
-            {
-                JSValue tmp;
-                tmp = sp[-3];
-                sp[-3] = sp[-2];
-                sp[-2] = sp[-1];
-                sp[-1] = tmp;
-            }
+        CASE(OP_perm4): /* a b c d → c a b d */
+            VM_SWAP(-2, -3);
+            VM_SWAP(-3, -4);
             BREAK;
-        CASE(OP_rot4l): /* x a b c -> a b c x */
-            {
-                JSValue tmp;
-                tmp = sp[-4];
-                sp[-4] = sp[-3];
-                sp[-3] = sp[-2];
-                sp[-2] = sp[-1];
-                sp[-1] = tmp;
-            }
+        CASE(OP_perm5): /* a b c d e → d a b c e */
+            VM_SWAP(-2, -3);
+            VM_SWAP(-3, -4);
+            VM_SWAP(-4, -5);
             BREAK;
-        CASE(OP_rot5l): /* x a b c d -> a b c d x */
-            {
-                JSValue tmp;
-                tmp = sp[-5];
-                sp[-5] = sp[-4];
-                sp[-4] = sp[-3];
-                sp[-3] = sp[-2];
-                sp[-2] = sp[-1];
-                sp[-1] = tmp;
-            }
+        CASE(OP_rot3l): /* a b c → b c a */
+            VM_SWAP(-3, -2);
+            VM_SWAP(-2, -1);
             BREAK;
-        CASE(OP_rot3r): /* a b x -> x a b (312) */
-            {
-                JSValue tmp;
-                tmp = sp[-1];
-                sp[-1] = sp[-2];
-                sp[-2] = sp[-3];
-                sp[-3] = tmp;
-            }
+        CASE(OP_rot4l): /* a b c d → b c d a */
+            VM_SWAP(-4, -3);
+            VM_SWAP(-3, -2);
+            VM_SWAP(-2, -1);
             BREAK;
-        CASE(OP_perm4): /* obj prop a b -> a obj prop b */
-            {
-                JSValue tmp;
-                tmp = sp[-2];
-                sp[-2] = sp[-3];
-                sp[-3] = sp[-4];
-                sp[-4] = tmp;
-            }
+        CASE(OP_rot5l): /* a b c d e → b c d e a */
+            VM_SWAP(-5, -4);
+            VM_SWAP(-4, -3);
+            VM_SWAP(-3, -2);
+            VM_SWAP(-2, -1);
             BREAK;
-        CASE(OP_perm5): /* this obj prop a b -> a this obj prop b */
-            {
-                JSValue tmp;
-                tmp = sp[-2];
-                sp[-2] = sp[-3];
-                sp[-3] = sp[-4];
-                sp[-4] = sp[-5];
-                sp[-5] = tmp;
-            }
+        CASE(OP_rot3r): /* a b c → c a b */
+            VM_SWAP(-1, -2);
+            VM_SWAP(-2, -3);
             BREAK;
-        CASE(OP_swap): /* a b -> b a */
-            {
-                JSValue tmp;
-                tmp = sp[-2];
-                sp[-2] = sp[-1];
-                sp[-1] = tmp;
-            }
+        CASE(OP_swap): /* a b → b a */
+            VM_SWAP(-2, -1);
             BREAK;
-        CASE(OP_swap2): /* a b c d -> c d a b */
-            {
-                JSValue tmp1, tmp2;
-                tmp1 = sp[-4];
-                tmp2 = sp[-3];
-                sp[-4] = sp[-2];
-                sp[-3] = sp[-1];
-                sp[-2] = tmp1;
-                sp[-1] = tmp2;
-            }
+        CASE(OP_swap2): /* a b c d → c d a b */
+            VM_SWAP(-4, -2);
+            VM_SWAP(-3, -1);
             BREAK;
 
         CASE(OP_fclosure):
@@ -19789,14 +19812,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
                 } else {
-                    res = JS_ToBoolFree(ctx, op1);
+                    res = VM_TO_BOOL();
                 }
                 sp--;
                 if (res) {
                     pc += (int32_t)get_u32(pc - 4) - 4;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                VM_POLL();
             }
             BREAK;
         CASE(OP_if_false):
@@ -19810,14 +19832,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
                 } else {
-                    res = JS_ToBoolFree(ctx, op1);
+                    res = VM_TO_BOOL();
                 }
                 sp--;
                 if (!res) {
                     pc += (int32_t)get_u32(pc - 4) - 4;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                VM_POLL();
             }
             BREAK;
 #if SHORT_OPCODES
@@ -19831,14 +19852,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
                 } else {
-                    res = JS_ToBoolFree(ctx, op1);
+                    res = VM_TO_BOOL();
                 }
                 sp--;
                 if (res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                VM_POLL();
             }
             BREAK;
         CASE(OP_if_false8):
@@ -19851,14 +19871,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
                 } else {
-                    res = JS_ToBoolFree(ctx, op1);
+                    res = VM_TO_BOOL();
                 }
                 sp--;
                 if (!res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                VM_POLL();
             }
             BREAK;
 #endif
@@ -19968,19 +19987,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_nip_catch):
             {
-                JSValue ret_val;
-                /* catch_offset ... ret_val -> ret_eval */
-                ret_val = *--sp;
+                /* 先保留返回值所在的槽，找到捕获标记后连同来源一起移过去。 */
+                JSValue *top = --sp;
                 while (sp > stack_buf &&
                        JS_VALUE_GET_TAG(sp[-1]) != JS_TAG_CATCH_OFFSET) {
-                    JS_FreeValue(ctx, *--sp);
+                    VM_DROP(-1);
+                    sp--;
                 }
                 if (unlikely(sp == stack_buf)) {
+                    VM_DROP(top - sp);
                     JS_ThrowInternalError(ctx, "nip_catch");
-                    JS_FreeValue(ctx, ret_val);
                     goto exception;
                 }
-                sp[-1] = ret_val;
+                VM_MOVE(-1, top - sp);
             }
             BREAK;
 
@@ -20159,12 +20178,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1) != 0;
                 } else {
-                    res = JS_ToBoolFree(ctx, op1);
+                    res = VM_TO_BOOL();
                 }
                 sp[-1] = JS_NewBool(ctx, !res);
             }
             BREAK;
 
+/* 快路径只借用接收者，属性读取结果仍持有独立引用。慢路径可能进入
+   getter 或代理对象，必须在调用前保护整个有效栈。 */
 #define GET_FIELD_INLINE(name, keep, is_length)                         \
             {                                                           \
                 JSValue val, obj;                                       \
@@ -20207,6 +20228,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     }                                                   \
                 } else {                                                \
                 name ## _slow_path:                                     \
+                    VM_ENSURE_OWNED();                                  \
                     sf->cur_pc = pc;                                    \
                     val = JS_GetPropertyInternal(ctx, obj, atom, sp[-1], 0); \
                     if (unlikely(JS_IsException(val)))                  \
@@ -20215,7 +20237,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (keep) {                                             \
                     *sp++ = val;                                        \
                 } else {                                                \
-                    TRACE_FREE(ctx, sp[-1], "stack", sp - stack_buf - 1, "consume_receiver");                          \
+                    VM_DROP_RECEIVER(-1);                               \
                     sp[-1] = val;                                       \
                 }                                                       \
             }
@@ -20255,15 +20277,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         goto put_field_slow_path;
                     if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                               JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
-                        /* fast path */
-                        set_value(ctx, &pr->u.value, sp[-1]);
+                        /* 属性接管写入值的所有权，接收者本身可以继续借用。 */
+                        set_value(ctx, &pr->u.value, VM_STORE_VALUE());
                     } else {
                         goto put_field_slow_path;
                     }
-                    JS_FreeValue(ctx, obj);
+                    VM_DROP(-2);
                     sp -= 2;
                 } else {
                 put_field_slow_path:
+                    VM_ENSURE_OWNED();
                     sf->cur_pc = pc;
                     ret = JS_SetPropertyInternal(ctx, obj, atom, sp[-1], obj,
                                                  JS_PROP_THROW_STRICT);
@@ -20473,6 +20496,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     val = TRACE_DUP_EDGE(ctx, p->u.array.u.values[idx], "stack", sp - stack_buf - 2 + keep, NULL, "copy_element", "array_element", idx, p);   \
                 } else {                                                \
                     name ## _slow_path:                                 \
+                    VM_ENSURE_OWNED();                                  \
                     sf->cur_pc = pc;                                    \
                     val = JS_GetPropertyValue(ctx, obj, prop);          \
                     if (unlikely(JS_IsException(val))) {                \
@@ -20486,7 +20510,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (keep) {                                             \
                     sp[-1] = val;                                       \
                 } else {                                                \
-                    TRACE_FREE(ctx, obj, "stack", sp - stack_buf - 2, "consume_receiver");                             \
+                    VM_DROP_RECEIVER(-2);                               \
                     sp[-2] = val;                                       \
                     sp--;                                               \
                 }                                                       \
@@ -20517,6 +20541,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     val = TRACE_DUP_EDGE(ctx, p->u.array.u.values[idx], "stack", sp - stack_buf, NULL, "copy_element", "array_element", idx, p);
                 } else {
                 get_array_el3_slow_path:
+                    VM_ENSURE_OWNED();
                     switch (JS_VALUE_GET_TAG(sp[-1])) {
                     case JS_TAG_INT:
                     case JS_TAG_STRING:
@@ -20636,15 +20661,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                             p->prop[0].u.value = JS_NewInt32(ctx, new_len);
                         }
                         p->u.array.count = new_len;
-                        p->u.array.u.values[idx] = sp[-1];
+                        p->u.array.u.values[idx] = VM_STORE_VALUE();
                     } else {
-                        RC_REPLACE(ctx, &p->u.array.u.values[idx], sp[-1],
+                        RC_REPLACE(ctx, &p->u.array.u.values[idx], VM_STORE_VALUE(),
                                    "array_element", idx, p, "overwrite_element");
                     }
-                    TRACE_FREE(ctx, sp[-3], "stack", sp - stack_buf - 3, "consume_receiver");
+                    VM_DROP_RECEIVER(-3);
                     sp -= 3;
                 } else {
                 put_array_el_slow_path:
+                    VM_ENSURE_OWNED();
                     sf->cur_pc = pc;
                     ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
                     TRACE_FREE(ctx, sp[-3], "stack", sp - stack_buf - 3, "consume_receiver");
@@ -20789,12 +20815,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = __JS_NewFloat64(ctx, d1 + d2);
                     sp--;
                 } else if (JS_IsString(op1) && JS_IsString(op2)) {
+                    VM_ENSURE_OWNED();
                     sp[-2] = JS_ConcatString(ctx, op1, op2);
                     sp--;
                     if (JS_IsException(sp[-1]))
                         goto exception;
                 } else {
                 add_slow_case:
+                    /* 纯数值下标运算保留深层借用，类型转换前再补齐。 */
+                    VM_ENSURE_OWNED();
                     sf->cur_pc = pc;
                     if (js_add_slow(ctx, sp))
                         goto exception;
@@ -21418,7 +21447,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     } else if (JS_TAG_IS_FLOAT64(tag2)) {               \
                         res = (JS_VALUE_GET_INT(op1) == JS_VALUE_GET_FLOAT64(op2)); \
                     } else {                                            \
-                        JS_FreeValue(ctx, op2);                         \
+                        VM_DROP(-1);                                    \
                         res = FALSE;                                    \
                     }                                                   \
                 } else if (JS_TAG_IS_FLOAT64(tag1)) {                   \
@@ -21427,7 +21456,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     } else if (JS_TAG_IS_FLOAT64(tag2)) {               \
                         res = (JS_VALUE_GET_FLOAT64(op1) == JS_VALUE_GET_FLOAT64(op2)); \
                     } else {                                            \
-                        JS_FreeValue(ctx, op2);                         \
+                        VM_DROP(-1);                                    \
                         res = FALSE;                                    \
                     }                                                   \
                 } else if (tag1 == JS_TAG_OBJECT) {                     \
@@ -21436,20 +21465,20 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     } else {                                            \
                         res = FALSE;                                    \
                     }                                                   \
-                    JS_FreeValue(ctx, op1);                             \
-                    JS_FreeValue(ctx, op2);                             \
+                    VM_DROP(-2);                                        \
+                    VM_DROP(-1);                                        \
                 } else if (tag1 == JS_TAG_NULL || tag1 == JS_TAG_UNDEFINED) { \
                     res = (tag1 == tag2);                               \
-                    JS_FreeValue(ctx, op2);                             \
+                    VM_DROP(-1);                                        \
                 } else if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) { \
                     res = js_string_eq(ctx, JS_VALUE_GET_STRING(op1),   \
                                        JS_VALUE_GET_STRING(op2));       \
-                    JS_FreeValue(ctx, op1);                             \
-                    JS_FreeValue(ctx, op2);                             \
+                    VM_DROP(-2);                                        \
+                    VM_DROP(-1);                                        \
                 } else {                                                \
                     res = js_strict_eq2(ctx, op1, op2, JS_EQ_STRICT);   \
-                    JS_FreeValue(ctx, op1);                             \
-                    JS_FreeValue(ctx, op2);                             \
+                    VM_DROP(-2);                                        \
+                    VM_DROP(-1);                                        \
                 }                                                       \
                 sp[-2] = JS_NewBool(ctx, res ^ inv);                    \
                 sp--;                                                   \
@@ -21484,7 +21513,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
                 op1 = sp[-1];
                 atom = js_operator_typeof(ctx, op1);
-                JS_FreeValue(ctx, op1);
+                VM_DROP(-1);
                 sp[-1] = JS_AtomToString(ctx, atom);
             }
             BREAK;
@@ -21705,13 +21734,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 goto free_and_set_false;
             }
         free_and_set_true:
-            JS_FreeValue(ctx, sp[-1]);
+            VM_DROP(-1);
 #endif
         set_true:
             sp[-1] = JS_TRUE;
             BREAK;
         free_and_set_false:
-            JS_FreeValue(ctx, sp[-1]);
+            VM_DROP(-1);
             sp[-1] = JS_FALSE;
             BREAK;
         CASE(OP_invalid):
@@ -21788,6 +21817,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     return ret_val;
 }
 #undef VM_FETCH
+#undef VM_COPY
+#undef VM_MOVE
+#undef VM_SWAP_SOURCES
+#undef VM_SWAP
+#undef VM_DROP
+#undef VM_DROP_RECEIVER
+#undef VM_STORE_VALUE
+#undef VM_ENSURE_OWNED
+#undef VM_TO_BOOL
+#undef VM_POLL
 
 #ifdef OPCODE_ASM_LABEL
 #pragma GCC diagnostic pop

@@ -61,10 +61,21 @@ static void test_borrow(JSContext *ctx)
     borrow_drop(ctx, &s, stack + 1, "drop");
     borrow_drop(ctx, &s, stack, "drop");
 
-    /* 简单压栈和受保护的赋值允许跨指令借用。其余路径必须补齐
+    /* 两个槽可以借用同一对象的不同来源。交换后按新位置保护来源。 */
+    borrow_load(ctx, &s, stack, &sf, TRUE, 0);
+    borrow_load(ctx, &s, stack + 1, &sf, FALSE, 0);
+    borrow_swap_sources(&s, stack, stack + 1);
+    assert(table[0] == 2 && table[1] == 1 && s.active == 2);
+    borrow_protect_source(ctx, &s, stack + 2, TRUE, 0);
+    assert(table[0] == 2 && !table[1] && refs(arg) == 3);
+    borrow_drop(ctx, &s, stack + 1, "drop");
+    assert(borrow_to_bool(ctx, &s, stack) == 1);
+    assert(!s.active && refs(arg) == 2);
+
+    /* 快路径的指令入口保留借用。调用、类型转换等保守路径必须保护
        整个有效栈，包括本条指令的操作数下方仍然存活的借用。 */
     const uint8_t fallback[] = {
-        OP_call, OP_tail_call, OP_get_field, OP_put_array_el, OP_array_from,
+        OP_call, OP_tail_call, OP_array_from, OP_to_propkey,
         OP_add_loc, OP_inc_loc, OP_dec_loc, OP_put_var_ref, OP_eval
     };
     for (size_t i = 0; i < countof(fallback); i++) {
@@ -73,6 +84,10 @@ static void test_borrow(JSContext *ctx)
         borrow_load(ctx, &s, stack + 2, &sf, FALSE, 0);
         borrow_prepare_opcode(ctx, &s, stack + 3, OP_null);
         borrow_prepare_opcode(ctx, &s, stack + 3, OP_set_arg);
+        borrow_prepare_opcode(ctx, &s, stack + 3, OP_get_field);
+        borrow_prepare_opcode(ctx, &s, stack + 3, OP_put_array_el);
+        borrow_prepare_opcode(ctx, &s, stack + 3, OP_swap);
+        borrow_prepare_opcode(ctx, &s, stack + 3, OP_if_false);
         assert(s.active == 2 && refs(arg) == 2);
         int op = borrow_prepare_opcode(ctx, &s, stack + 3, fallback[i]);
         assert(op == fallback[i] && !s.active && refs(arg) == 4);
@@ -103,6 +118,13 @@ static void test_borrow(JSContext *ctx)
     borrow_drop(ctx, &s, stack, "drop");
     assert(refs(locals[1]) == 1);
 
+    /* HTMLDDA 是对象，但条件判断为假。借用和拥有两种路径应给出相同结果。 */
+    JS_SetIsHTMLDDA(ctx, arg);
+    borrow_load(ctx, &s, stack, &sf, TRUE, 0);
+    assert(borrow_to_bool(ctx, &s, stack) == 0 && !s.active && refs(arg) == 2);
+    borrow_load(ctx, &s, stack, &sf, FALSE, 0);
+    assert(borrow_to_bool(ctx, &s, stack) == 0 && refs(arg) == 2);
+
     bc.func_kind = JS_FUNC_ASYNC_GENERATOR;
     assert(!borrow_table_size(&bc));
     borrow_init(&s, &bc, stack, NULL);
@@ -113,6 +135,79 @@ static void test_borrow(JSContext *ctx)
     JS_FreeValue(ctx, locals[1]);
     JS_FreeValue(ctx, locals[0]);
     JS_FreeValue(ctx, arg);
+}
+
+/* 逐条执行栈指令，不依赖编译器是否恰好生成某个排列。输出字符串从栈底
+   到栈顶列出原参数编号。让对象轮流占据每个输入位置，其余位置放整数。 */
+static void test_stack_ops(JSContext *ctx)
+{
+    static const struct {
+        uint8_t op, inputs;
+        const char *output;
+    } cases[] = {
+        { OP_drop, 1, "" }, { OP_nip, 2, "1" }, { OP_nip1, 3, "12" },
+        { OP_nip_catch, 3, "2" },
+        { OP_dup, 1, "00" }, { OP_dup1, 2, "001" },
+        { OP_dup2, 2, "0101" }, { OP_dup3, 3, "012012" },
+        { OP_insert2, 2, "101" }, { OP_insert3, 3, "2012" },
+        { OP_insert4, 4, "30123" }, { OP_perm3, 3, "102" },
+        { OP_perm4, 4, "2013" }, { OP_perm5, 5, "30124" },
+        { OP_swap, 2, "10" }, { OP_swap2, 4, "2301" },
+        { OP_rot3l, 3, "120" }, { OP_rot3r, 3, "201" },
+        { OP_rot4l, 4, "1230" }, { OP_rot5l, 5, "12340" },
+    };
+    /* 复用编译器生成的参数定义和栈容量。调用期间临时换入测试字节码。 */
+    const char src[] = "(function(a,b,c,d,e){return [a,b,c,d,e,a]})";
+    JSValue fn = JS_Eval(ctx, src, sizeof(src) - 1, "<stack>", JS_EVAL_TYPE_GLOBAL);
+    assert(JS_IsFunction(ctx, fn));
+    JSFunctionBytecode *bc = JS_VALUE_GET_OBJ(fn)->u.func.function_bytecode;
+    uint8_t *saved = bc->byte_code_buf;
+    int saved_len = bc->byte_code_len;
+    assert(bc->stack_size >= 6 && bc->arg_count == 5 && bc->vardefs);
+    for (size_t i = 0; i < countof(cases); i++) {
+        uint8_t code[32], *p = code;
+        int n = strlen(cases[i].output);
+        if (cases[i].op == OP_nip_catch) {
+            *p++ = OP_catch;
+            put_u32(p, 4 + 3 * cases[i].inputs + 1);
+            p += 4;
+        }
+        for (int k = 0; k < cases[i].inputs; k++) {
+            *p++ = OP_get_arg;
+            put_u16(p, k);
+            p += 2;
+        }
+        *p++ = cases[i].op;
+        /* 构造数组会给留下的每份借用补计数，便于核对对象的实际引用数。 */
+        *p++ = OP_array_from;
+        put_u16(p, n);
+        p += 2;
+        *p++ = OP_return;
+        for (int pos = 0; pos < cases[i].inputs; pos++) {
+            JSValue args[5];
+            for (int k = 0; k < 5; k++)
+                args[k] = k == pos ? JS_NewObject(ctx) : JS_NewInt32(ctx, k);
+            bc->byte_code_buf = code;
+            bc->byte_code_len = p - code;
+            JSValue result = JS_Call(ctx, fn, JS_UNDEFINED, 5, args);
+            bc->byte_code_buf = saved;
+            bc->byte_code_len = saved_len;
+            assert(JS_IsArray(ctx, result));
+            int expected = 1;
+            for (int j = 0; j < n; j++) {
+                int index = cases[i].output[j] - '0';
+                JSValue val = JS_GetPropertyUint32(ctx, result, j);
+                assert(JS_StrictEq(ctx, val, args[index]));
+                JS_FreeValue(ctx, val);
+                expected += index == pos;
+            }
+            assert(refs(args[pos]) == expected);
+            JS_FreeValue(ctx, result);
+            assert(refs(args[pos]) == 1);
+            JS_FreeValue(ctx, args[pos]);
+        }
+    }
+    JS_FreeValue(ctx, fn);
 }
 
 /* 让真实字节码走过赋值、异常、返回及保守补计数路径。 */
@@ -140,6 +235,7 @@ int main(void)
     ctx = JS_NewContext(rt);
     assert(ctx);
     test_borrow(ctx);
+    test_stack_ops(ctx);
     test_interpreter(ctx);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);

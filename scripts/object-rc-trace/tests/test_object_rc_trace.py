@@ -24,7 +24,8 @@ def check_trace(path, probe, bubble=False, nested=False):
     nested_rows = []
     live, targets = {}, {}
     previous_seq = -1
-    bubble_frames = defaultdict(lambda: {'cases': set(), 'reads': set(), 'overwrites': set()})
+    bubble_frames = defaultdict(lambda: {'cases': set(), 'reads': set(), 'overwrites': set(),
+                                         'transfers': set()})
     with path.open(newline='', encoding='utf-8-sig') as stream:
         rows = trace_reader(stream)
         enriched = set(CONTEXT) <= set(rows.fieldnames)
@@ -78,14 +79,8 @@ def check_trace(path, probe, bubble=False, nested=False):
     if probe:
         require(set(targets) == {320, 640}, f'missing released probe(s); found {targets}')
     if bubble and enriched:
-        required = {'get_field', 'put_array_el', 'frame_cleanup'}
-        # 同一帧内应同时看到参数和局部变量的即时复制，或两类来源的延迟补计数。
-        sources = ({'arg', 'local'}, {'borrow_arg', 'borrow_local'})
-        require(any(required <= f['cases'] and any(pair <= f['cases'] for pair in sources)
-                    and f['reads'] & f['overwrites']
-                    for f in bubble_frames.values()),
-                'no sort frame with argument/local loads or materializations, consumed receivers and a '
-                'read and overwrite of the same array slot/object')
+        require(any(valid_bubble_frame(f) for f in bubble_frames.values()),
+                'no sort frame with matching reads, overwrites and receiver or transfer evidence')
         print('PASS: bubble-sort attribution (frame, opcode, owners and indexed array slots)')
     elif bubble:
         print('Legacy trace: no owner/opcode columns; skipping bubble-sort attribution checks')
@@ -122,6 +117,25 @@ def check_nested_calls(rows):
             'nested property reads or array overwrite attributed to the wrong target')
 
 
+def valid_bubble_frame(frame):
+    # 按容器、下标和对象匹配同一帧内的读取与覆盖，保留旧版本的校验。
+    cases = frame['cases']
+    matched = frame['reads'] & frame['overwrites']
+    if 'frame_cleanup' not in cases or not matched:
+        return False
+    if {'get_field', 'put_array_el'} <= cases:
+        if {'arg', 'local'} <= cases or {'borrow_arg', 'borrow_local'} <= cases:
+            return True
+    # 借用接收者读写结束时不会产生 dec。核对同一数组至少两个下标、
+    # 两个不同对象的读取和覆盖记录，并检查这些对象都曾从局部槽转出。
+    by_array = defaultdict(set)
+    for base, index, obj in matched:
+        if obj in frame['transfers']:
+            by_array[base].add((index, obj))
+    return any(len({i for i, _ in pairs}) >= 2 and len({o for _, o in pairs}) >= 2
+               for pairs in by_array.values())
+
+
 def record_bubble_case(row, frame):
     """Recognize observed RC writes, not implicit zero-delta ownership transfers."""
     op, event, owner, source, why = (row[k] for k in ('opcode', 'event', 'owner', 'source', 'reason'))
@@ -137,6 +151,9 @@ def record_bubble_case(row, frame):
                 frame['cases'].add('borrow_arg')
             elif source == 'local' and op == 'get_field':
                 frame['cases'].add('borrow_local')
+    elif (event, op, owner, source, why) == ('inc', 'put_array_el', 'stack', 'local', 'borrow_transfer'):
+        if int(row['owner_index']) >= 0 and int(row['source_index']) >= 0:
+            frame['transfers'].add(row['object'])
     elif (event, op, owner, why) == ('dec', 'unknown', 'local', 'frame_cleanup'):
         if int(row['pc']) == -1 and int(row['owner_index']) >= 0:
             frame['cases'].add('frame_cleanup')

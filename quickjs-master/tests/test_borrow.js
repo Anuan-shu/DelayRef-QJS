@@ -59,8 +59,63 @@ function* suspended(x) {
     return x;
 }
 
+function truth(x) {
+    if (x) return 1;
+    return 0;
+}
+function discard(x) {
+    void x;
+    return !x;
+}
+function readFast(box, items, i) {
+    return box.key + items[i + 1] + items.length;
+}
+function storeFast() {
+    let x = { key: 42 }, box = { value: null }, items = [null];
+    box.value = x;
+    items[0] = x;
+    x = null;
+    return box.value === items[0] && items[0].key === 42;
+}
+function stackValues(x, y) {
+    // 赋值表达式保留栈顶，解构、交换和短路求值会移动或复制临时值。
+    let box = { value: null }, a = [null, null];
+    let first = (a[0] = box.value = x);
+    [a[0], a[1]] = [y, a[0]];
+    return [first, box.value, a[0], a[1], x && y, y || x, x = null, y = null];
+}
+function slowPaths(x) {
+    let calls = 0;
+    const proxy = new Proxy({ value: x }, {
+        get(target, key) { calls++; return target[key]; },
+        set(target, key, value) { calls++; target[key] = value; return true; }
+    });
+    const key = { toString() { return "value"; } };
+    proxy[key] = x;
+    const before = proxy.value;
+    proxy.value = x;
+    check(proxy[key] === x && before === x && calls === 4, "proxy and key conversion");
+    const box = { get value() { throw x; } };
+    try {
+        return [x, box.value];
+    } catch (e) {
+        check(e === x, "throwing getter");
+    }
+    return true;
+}
+
 (function () {
     const obj = { key: 100, valueOf() { return this.key; } };
+    check(truth(obj) && !truth(null) && !truth(0) && !discard(obj), "boolean");
+    check(typeof obj === "object" && typeof truth === "function", "typeof");
+    check(obj !== null && obj !== 1 && 1 !== obj && obj === obj, "strict equality");
+    check(readFast(obj, [5, 6], 0) === 108 && storeFast(), "fast paths");
+    const other = {};
+    const values = stackValues(obj, other);
+    check(values[0] === obj && values[1] === obj && values[2] === other &&
+          values[3] === obj && values[4] === other && values[5] === other &&
+          values[6] === null && values[7] === null, "stack operations");
+    check(slowPaths(obj), "slow paths");
     let r = overwriteArg(obj);
     check(r[0] === obj && r[1] === obj && r[2] === obj && r[3] === null, "arg");
     r = overwriteLocal();
