@@ -18523,6 +18523,52 @@ static inline void borrow_ensure_all_owned(JSContext *ctx, JSBorrowStack *s,
 {
     borrow_materialize(ctx, s, sp, 0);
 }
+
+/* 只有不触碰已有栈值的简单压栈操作和已处理借用的指令可以保留借用。
+   其余指令（包括调用、属性访问、局部变量算术更新）先补齐整个有效栈。
+   新增指令默认走保守路径，避免旧代码接管或释放没有计数的值。 */
+static inline int borrow_prepare_opcode(JSContext *ctx, JSBorrowStack *s,
+                                        JSValue *sp, uint8_t op)
+{
+    static const uint8_t accepts_borrows[256] = {
+        [OP_nop] = 1, [OP_null] = 1, [OP_undefined] = 1,
+        [OP_push_true] = 1, [OP_push_false] = 1, [OP_push_i32] = 1,
+        [OP_get_arg] = 1, [OP_put_arg] = 1, [OP_set_arg] = 1,
+        [OP_get_loc] = 1, [OP_put_loc] = 1, [OP_set_loc] = 1,
+        [OP_get_loc_check] = 1, [OP_get_loc_checkthis] = 1,
+        [OP_put_loc_check] = 1, [OP_set_loc_check] = 1,
+        [OP_put_loc_check_init] = 1, [OP_set_loc_uninitialized] = 1,
+        [OP_return] = 1, [OP_return_undef] = 1, [OP_throw] = 1,
+#if SHORT_OPCODES
+        [OP_push_minus1 ... OP_push_7] = 1,
+        [OP_push_i8] = 1, [OP_push_i16] = 1,
+        [OP_get_loc8] = 1, [OP_put_loc8] = 1, [OP_set_loc8] = 1,
+        [OP_get_loc0 ... OP_get_loc3] = 1,
+        [OP_put_loc0 ... OP_put_loc3] = 1,
+        [OP_set_loc0 ... OP_set_loc3] = 1,
+        [OP_get_arg0 ... OP_get_arg3] = 1,
+        [OP_put_arg0 ... OP_put_arg3] = 1,
+        [OP_set_arg0 ... OP_set_arg3] = 1,
+#endif
+    };
+    if (s->active && !accepts_borrows[op])
+        borrow_ensure_all_owned(ctx, s, sp);
+    return op;
+}
+
+/* 普通帧即将销毁，剩余借用无需补计数。先清空借用槽，再由原清理循环
+   释放参数副本、局部变量和拥有引用，避免来源先释放后再次访问旧对象。 */
+static inline void borrow_discard_frame(JSBorrowStack *s, JSValue *sp)
+{
+    JSValue *slot;
+    for (slot = s->base; s->active && slot < sp; slot++) {
+        if (borrow_source(s, slot)) {
+            *slot = JS_UNDEFINED;
+            borrow_clear(s, slot);
+        }
+    }
+    assert(!s->active);
+}
 #endif
 
 #ifdef OPCODE_ASM_LABEL
@@ -18578,8 +18624,6 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     JSVarRef **var_refs;
     size_t alloca_size;
 #ifdef CONFIG_DEFERRED_RC
-    /* 当前阶段只初始化借用表。来源失效和所有退出路径接入前，
-       VM_LOAD_SLOT 仍按原有规则复制值。 */
     JSBorrowStack borrows;
 #endif
 #ifdef CONFIG_OBJECT_RC_TRACE
@@ -18589,8 +18633,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     rc_frame = (RCTraceFrame){ 0 };
 #endif
 
+/* 两种分派方式共用同一入口。每次取指只推进一次 pc，先更新追踪上下文，
+   再将保守补计数记到即将执行的指令上。 */
+#ifdef CONFIG_DEFERRED_RC
+#define VM_FETCH(pc) borrow_prepare_opcode(ctx, &borrows, sp, RC_FETCH(pc))
+#define VM_POP_OWNED() borrow_take_owned(ctx, &borrows, --sp)
+#define VM_PROTECT_SLOT(buf, idx) do {                                    \
+        if (borrows.active)                                               \
+            borrow_protect_source(ctx, &borrows, sp, (buf) != var_buf, idx); \
+    } while (0)
+#else
+#define VM_FETCH(pc) RC_FETCH(pc)
+#define VM_POP_OWNED() (*--sp)
+#define VM_PROTECT_SLOT(buf, idx) ((void)0)
+#endif
+
 #if !DIRECT_DISPATCH
-#define SWITCH(pc)      switch (opcode = RC_FETCH(pc))
+#define SWITCH(pc)      switch (opcode = VM_FETCH(pc))
 #define CASE(op)        case op
 #define DEFAULT         default
 #define BREAK           break
@@ -18605,7 +18664,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #include "quickjs-opcode.h"
         [ OP_COUNT ... 255 ] = &&case_default
     };
-#define SWITCH(pc)      goto *dispatch_table[opcode = RC_FETCH(pc)];
+#define SWITCH(pc)      goto *dispatch_table[opcode = VM_FETCH(pc)];
 #ifdef OPCODE_ASM_LABEL
 #define CASE(op)        case_ ## op: asm volatile("label_" #op ":\n.globl label_" #op); dummy_case_ ## op
 #else
@@ -19107,7 +19166,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             }
             BREAK;
         CASE(OP_return):
-            ret_val = *--sp;
+            /* 返回值必须在来源槽销毁后仍然有效。 */
+            ret_val = VM_POP_OWNED();
             goto done;
         CASE(OP_return_undef):
             ret_val = JS_UNDEFINED;
@@ -19169,7 +19229,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
         CASE(OP_throw):
-            JS_Throw(ctx, *--sp);
+            /* 异常对象转交给运行时，不能随当前帧的临时值一起丢弃。 */
+            JS_Throw(ctx, VM_POP_OWNED());
             goto exception;
 
         CASE(OP_throw_error):
@@ -19375,8 +19436,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
             }
             BREAK;
-/* 操作数只求值一次，因为 get_loc8 会推进 pc。
-   在移动 sp 前计算目标栈槽相对于当前帧栈底的下标。 */
+/* 只有内部测试注入借用，以便在正式启用加载前验证实际的退栈和分派路径。
+   操作数只求值一次，因为 get_loc8 会推进 pc。 */
+#if defined(CONFIG_DEFERRED_RC) && defined(CONFIG_BORROW_TEST)
+#define VM_LOAD_SLOT(buf, kind, operand) do {                             \
+            int slot_i = (operand);                                      \
+            borrow_load(ctx, &borrows, sp, sf, (buf) != var_buf, slot_i); \
+            sp++;                                                        \
+        } while (0)
+#else
 #define VM_LOAD_SLOT(buf, kind, operand) do {                             \
             int slot_i = (operand);                                      \
             sp[0] = TRACE_DUP_FROM(ctx, (buf)[slot_i], "stack",          \
@@ -19384,14 +19452,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                    kind, slot_i);                        \
             sp++;                                                        \
         } while (0)
+#endif
+/* put 将栈顶的所有权移交给目标，先取走它，再保护剩余借用。
+   set 保留栈顶，保护范围包括栈顶本身，目标另取一份拥有引用。 */
 #define VM_PUT_SLOT(buf, kind, operand) do {                              \
             int slot_i = (operand);                                      \
-            RC_REPLACE(ctx, &(buf)[slot_i], sp[-1], kind, slot_i,        \
+            JSValue moved = VM_POP_OWNED();                              \
+            VM_PROTECT_SLOT(buf, slot_i);                                \
+            RC_REPLACE(ctx, &(buf)[slot_i], moved, kind, slot_i,         \
                        NULL, "overwrite_slot");                          \
-            sp--;                                                        \
         } while (0)
 #define VM_SET_SLOT(buf, kind, operand) do {                              \
             int slot_i = (operand);                                      \
+            VM_PROTECT_SLOT(buf, slot_i);                                \
             JSValue copy = TRACE_DUP_FROM(ctx, sp[-1], kind, slot_i,     \
                                           NULL, "copy_to_slot", "stack", \
                                           sp - stack_buf - 1);           \
@@ -19564,6 +19637,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
+                VM_PROTECT_SLOT(var_buf, idx);
                 RC_REPLACE(ctx, &var_buf[idx], JS_UNINITIALIZED, "local", idx, NULL, "overwrite_slot");
             }
             BREAK;
@@ -19631,6 +19705,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #undef VM_LOAD_SLOT
 #undef VM_PUT_SLOT
 #undef VM_SET_SLOT
+#undef VM_PROTECT_SLOT
+#undef VM_POP_OWNED
         CASE(OP_close_loc):
             {
                 int idx;
@@ -21645,6 +21721,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         }
     }
  exception:
+#ifdef CONFIG_DEFERRED_RC
+    /* 在生成回溯、关闭迭代器和查找 catch 之前恢复原有的所有权约定。
+       不可捕获异常也经过这里，重新进入 catch 时不能遗留借用标记。 */
+    if (borrows.active)
+        borrow_ensure_all_owned(ctx, &borrows, sp);
+#endif
     RC_END_OPCODE();
     if (is_backtrace_needed(ctx, rt->current_exception)) {
         /* add the backtrace information now (it is not done
@@ -21684,6 +21766,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     } else {
     done:
         RC_END_OPCODE();
+#ifdef CONFIG_DEFERRED_RC
+        borrow_discard_frame(&borrows, sp);
+#endif
         if (unlikely(b->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
             close_var_refs(rt, b, sf);
@@ -21701,6 +21786,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     rt->current_stack_frame = sf->prev_frame;
     return ret_val;
 }
+#undef VM_FETCH
 
 #ifdef OPCODE_ASM_LABEL
 #pragma GCC diagnostic pop
