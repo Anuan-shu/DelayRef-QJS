@@ -5,7 +5,7 @@ import unittest
 from uuid import uuid4
 
 from analyze_trace import BASE, CONTEXT, analyze
-from test_object_rc_trace import check_trace
+from test_object_rc_trace import check_trace, record_bubble_case
 
 
 class TraceFormatTest(unittest.TestCase):
@@ -75,6 +75,18 @@ class TraceFormatTest(unittest.TestCase):
         self.make_trace(True)
         with self.assertRaisesRegex(ValueError, 'no sort frame'):
             check_trace(self.path, probe=False, bubble=True)
+
+    def test_borrow_source_attribution(self):
+        frame = {'cases': set()}
+        row = dict(event='inc', owner='stack', owner_index='0', reason='borrow_fallback',
+                   source='arg', source_index='0', opcode='get_array_el')
+        record_bubble_case(row, frame)
+        # 指令或来源编号不匹配时，不能算作读取局部变量的证据。
+        record_bubble_case(dict(row, source='local'), frame)
+        record_bubble_case(dict(row, source='local', opcode='get_field', source_index='-1'), frame)
+        self.assertEqual(frame['cases'], {'borrow_arg'})
+        record_bubble_case(dict(row, source='local', opcode='get_field', source_index='3'), frame)
+        self.assertEqual(frame['cases'], {'borrow_arg', 'borrow_local'})
 
 
 if __name__ == '__main__':

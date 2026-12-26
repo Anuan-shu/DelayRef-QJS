@@ -1,5 +1,4 @@
-/* 仅在这个测试程序中从参数槽和局部槽加载借用，普通 qjs 仍按原规则加载。 */
-#define CONFIG_BORROW_TEST
+/* 测试与启用 CONFIG_DEFERRED_RC 的 qjs 共用同一条加载路径。 */
 #include "../quickjs.c"
 #include "../quickjs-libc.h"
 

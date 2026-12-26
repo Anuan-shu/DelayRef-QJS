@@ -78,10 +78,13 @@ def check_trace(path, probe, bubble=False, nested=False):
     if probe:
         require(set(targets) == {320, 640}, f'missing released probe(s); found {targets}')
     if bubble and enriched:
-        required = {'arg', 'local', 'get_field', 'put_array_el', 'frame_cleanup'}
-        require(any(required <= f['cases'] and f['reads'] & f['overwrites']
+        required = {'get_field', 'put_array_el', 'frame_cleanup'}
+        # 同一帧内应同时看到参数和局部变量的即时复制，或两类来源的延迟补计数。
+        sources = ({'arg', 'local'}, {'borrow_arg', 'borrow_local'})
+        require(any(required <= f['cases'] and any(pair <= f['cases'] for pair in sources)
+                    and f['reads'] & f['overwrites']
                     for f in bubble_frames.values()),
-                'no sort frame with argument/local loads, consumed receivers and a '
+                'no sort frame with argument/local loads or materializations, consumed receivers and a '
                 'read and overwrite of the same array slot/object')
         print('PASS: bubble-sort attribution (frame, opcode, owners and indexed array slots)')
     elif bubble:
@@ -127,6 +130,13 @@ def record_bubble_case(row, frame):
             prefix = 'get_arg' if source == 'arg' else 'get_loc'
             if op.startswith(prefix):
                 frame['cases'].add(source)
+    elif event == 'inc' and owner == 'stack' and why == 'borrow_fallback':
+        # 追踪记录的是补计数时的指令。items 来自参数槽，left 和 right 来自局部槽。
+        if int(row['owner_index']) >= 0 and int(row['source_index']) >= 0:
+            if source == 'arg' and op in ('get_length', 'get_array_el'):
+                frame['cases'].add('borrow_arg')
+            elif source == 'local' and op == 'get_field':
+                frame['cases'].add('borrow_local')
     elif (event, op, owner, why) == ('dec', 'unknown', 'local', 'frame_cleanup'):
         if int(row['pc']) == -1 and int(row['owner_index']) >= 0:
             frame['cases'].add('frame_cleanup')

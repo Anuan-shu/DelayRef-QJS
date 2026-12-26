@@ -1,4 +1,4 @@
-/* 测试程序注入真实借用。也可用普通 qjs 执行同一脚本核对结果。 */
+/* 分别用开启和关闭借用加载的 qjs 执行，核对两种模式下的对象身份和异常。 */
 function check(ok, message) {
     if (!ok) throw new Error(message);
 }
@@ -18,6 +18,16 @@ function transfer(x, unused) {
     let y = x;
     x = null;
     return y;
+}
+function captured(x) {
+    // 闭包可以直接改写 x，加载时必须保留原来的强引用。
+    function clear() { x = null; }
+    return [x, clear(), x];
+}
+function wideSlots(a, b, c, d, x) {
+    // 覆盖编号大于 3 的形参和局部变量，检查操作数和来源编号。
+    var u = a, v = b, w = c, z = d, y = x;
+    return [u, v, w, z, y, x, y = null, x = null];
 }
 function throwValue(x) {
     throw x;
@@ -58,6 +68,11 @@ function* suspended(x) {
     r = assignSelf(obj);
     check(r[0] === obj && r[1] === obj && r[2] === obj, "self assignment");
     check(transfer(obj) === obj, "copied arguments and return");
+    r = captured(obj);
+    check(r[0] === obj && r[1] === undefined && r[2] === null, "captured argument");
+    r = wideSlots(1, 2, 3, 4, obj);
+    check(r[0] === 1 && r[3] === 4 && r[4] === obj && r[5] === obj &&
+          r[6] === null && r[7] === null, "wide slots");
     try {
         throwValue(obj);
         throw new Error("missing throw");

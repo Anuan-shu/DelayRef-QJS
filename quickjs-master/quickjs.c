@@ -19436,9 +19436,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
             }
             BREAK;
-/* 只有内部测试注入借用，以便在正式启用加载前验证实际的退栈和分派路径。
-   操作数只求值一次，因为 get_loc8 会推进 pc。 */
-#if defined(CONFIG_DEFERRED_RC) && defined(CONFIG_BORROW_TEST)
+/* 参数和局部变量的长、短指令及带初始化检查的加载共用此入口。
+   操作数只求值一次，因为 get_loc8 会推进 pc。借用条件由 borrow_load
+   统一判断，不符合条件的值仍按原规则复制。 */
+#ifdef CONFIG_DEFERRED_RC
 #define VM_LOAD_SLOT(buf, kind, operand) do {                             \
             int slot_i = (operand);                                      \
             borrow_load(ctx, &borrows, sp, sf, (buf) != var_buf, slot_i); \
